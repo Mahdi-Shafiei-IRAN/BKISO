@@ -1,6 +1,9 @@
 """ویجت‌های کمکی مشترک، مقیاس‌پذیری High-DPI و جدول سازگار با RTL."""
-from PySide6.QtCore import QItemSelection, QItemSelectionModel, QRect, QTimer
+from PySide6.QtCore import QItemSelection, QItemSelectionModel, QRect, QTimer, Qt
 from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QCheckBox,
+    QComboBox,
     QApplication,
     QHeaderView,
     QLabel,
@@ -82,6 +85,8 @@ def fast_populate_table(table, fill_fn):
         table.clearSelection()
         table.setRowCount(0)
         fill_fn()
+        if isinstance(table, RtlTableWidget):
+            table.prepare_checks()
     finally:
         for i, mode in enumerate(saved_modes):
             if mode == QHeaderView.ResizeToContents:
@@ -114,8 +119,58 @@ def bind_debounced_search(line_edit: QLineEdit, callback, delay_ms: int = 150) -
     return timer
 
 
+class StableComboBox(QComboBox):
+    def wheelEvent(self, event):
+        event.ignore()
+
+
 class RtlTableWidget(QTableWidget):
     """رفع باگ انتخاب سطر QTableWidget در چیدمان راست‌به‌چپ (RTL) Qt."""
+
+    def selection_control(self, output=False):
+        self.setSelectionMode(QAbstractItemView.MultiSelection)
+        self.select_all = QCheckBox()
+        self.output_selection = output
+        self.select_all.clicked.connect(self._toggle_all)
+        self._update_control()
+        return self.select_all
+
+    def _toggle_all(self):
+        if len(self.selectionModel().selectedRows()) == self.rowCount():
+            self.clearSelection()
+        else:
+            self.selectAll()
+
+    def _update_control(self):
+        if not hasattr(self, "select_all"):
+            return
+        count = len(self.selectionModel().selectedRows())
+        total = self.rowCount()
+        self.select_all.setEnabled(total > 0)
+        state = Qt.Unchecked if not count else Qt.Checked if count == total else Qt.PartiallyChecked
+        self.select_all.setCheckState(state)
+        label = f"انتخاب همه  ({count} از {total})"
+        if self.output_selection:
+            label += "   |   خروجی: " + ("ردیف‌های تیک‌خورده" if count else "همه ردیف‌ها")
+        self.select_all.setText(label)
+
+    def prepare_checks(self):
+        for row in range(self.rowCount()):
+            item = self.item(row, 0)
+            # The selection model handles clicks anywhere on a row, including its indicator.
+            item.setFlags(item.flags() & ~Qt.ItemIsUserCheckable)
+            item.setCheckState(Qt.Unchecked)
+        self._update_control()
+
+    def selectionChanged(self, selected, deselected):
+        for ranges, state in ((deselected, Qt.Unchecked), (selected, Qt.Checked)):
+            for span in ranges:
+                for row in range(span.top(), span.bottom() + 1):
+                    item = self.item(row, 0)
+                    if item is not None:
+                        item.setCheckState(state)
+        self._update_control()
+        super().selectionChanged(selected, deselected)
 
     def selectRow(self, row: int):
         if self.columnCount() == 0 or not (0 <= row < self.rowCount()):

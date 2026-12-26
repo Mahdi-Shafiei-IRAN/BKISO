@@ -293,6 +293,20 @@ def save_monthly_sheet(
 
 
 def delete_monthly_sheet(db: Session, sheet_id: int, auth_account: str = "admin") -> None:
+    delete_monthly_sheets(db, [sheet_id], auth_account)
+
+
+def delete_monthly_sheets(db: Session, sheet_ids, auth_account: str = "admin"):
+    try:
+        for sheet_id in sorted(set(sheet_ids)):
+            _stage_sheet_delete(db, sheet_id, auth_account)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+
+def _stage_sheet_delete(db, sheet_id, auth_account):
     sheet = get_sheet_by_id(db, sheet_id)
     if not sheet:
         raise ValidationError("برگه گزارش مورد نظر یافت نشد.")
@@ -310,21 +324,16 @@ def delete_monthly_sheet(db: Session, sheet_id: int, auth_account: str = "admin"
         "month": sheet.jalali_month,
         "days": sheet.checked_day_numbers(),
     }
-    try:
-        db.delete(sheet)
-        add_audit_event(
-            db,
-            auth_account=auth_account,
-            action="DELETE",
-            entity_type="BACKUP_SHEET",
-            entity_id=sheet_id,
-            summary=summary,
-            details=details,
-        )
-        db.commit()
-    except Exception:
-        db.rollback()
-        raise
+    db.delete(sheet)
+    add_audit_event(
+        db,
+        auth_account=auth_account,
+        action="DELETE",
+        entity_type="BACKUP_SHEET",
+        entity_id=sheet_id,
+        summary=summary,
+        details=details,
+    )
 
 
 def available_years(db: Session) -> list[int]:

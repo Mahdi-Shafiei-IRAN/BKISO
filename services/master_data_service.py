@@ -190,7 +190,7 @@ def save_item(
         raise
 
 
-def set_item_active(db: Session, kind: str, item_id: int, is_active: bool, auth_account: str = "admin"):
+def set_item_active(db: Session, kind: str, item_id: int, is_active: bool, auth_account: str = "admin", *, commit=True):
     cfg = _cfg(kind)
     model = cfg["model"]
     fa_name = cfg["fa_name"]
@@ -211,11 +211,12 @@ def set_item_active(db: Session, kind: str, item_id: int, is_active: bool, auth_
         entity_id=obj.id,
         summary=f"تغییر وضعیت {fa_name} «{obj.title}» به {state_fa}",
     )
-    db.commit()
+    if commit:
+        db.commit()
     return obj
 
 
-def delete_item(db: Session, kind: str, item_id: int, auth_account: str = "admin") -> None:
+def delete_item(db: Session, kind: str, item_id: int, auth_account: str = "admin", *, commit=True) -> None:
     """حذف فیزیکی فقط در صورت نداشتن وابستگی در گزارش‌های تاریخی."""
     cfg = _cfg(kind)
     model = cfg["model"]
@@ -242,12 +243,27 @@ def delete_item(db: Session, kind: str, item_id: int, auth_account: str = "admin
             entity_id=item_id,
             summary=f"حذف کامل {fa_name} بدون سابقه: «{title}»",
         )
-        db.commit()
+        if commit:
+            db.commit()
     except IntegrityError as exc:
         db.rollback()
         raise ValidationError(
             f"این {fa_name} دارای وابستگی در گزارش‌هاست و فقط قابل غیرفعال‌سازی است."
         ) from exc
+
+
+def apply_batch(db, kind, changes, auth_account):
+    """None deletes an unused entry. A boolean sets the active state."""
+    try:
+        for item_id, state in changes.items():
+            if state is None:
+                delete_item(db, kind, item_id, auth_account, commit=False)
+            else:
+                set_item_active(db, kind, item_id, state, auth_account, commit=False)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
 
 
 def move_item(db: Session, kind: str, item_id: int, delta: int) -> None:

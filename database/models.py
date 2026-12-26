@@ -217,7 +217,7 @@ class BackupSheetDay(Base):
 
 
 class AuditEvent(Base):
-    """لاگ تغییرناپذیر (Append-Only) کلیه عملیات سیستمی برای ممیزی ISO 27001."""
+    """تاریخچه عملیات سیستمی با نگهداری هفت‌روزه."""
 
     __tablename__ = "bk_audit_events"
     __table_args__ = (

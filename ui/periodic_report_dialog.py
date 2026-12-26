@@ -22,7 +22,7 @@ from reports.print_pdf_exporter import (
     print_report_direct,
     show_print_preview,
 )
-from services.report_service import PeriodicAuditReport
+from services.report_service import PeriodicAuditReport, summarize_rows
 from ui.async_worker import run_export_task
 from ui.theme import set_tone, set_variant, tone_color
 from ui.widgets import (
@@ -40,7 +40,7 @@ class PeriodicReportDialog(QDialog):
 
     def __init__(self, report: PeriodicAuditReport, parent=None):
         super().__init__(parent)
-        self.report = report
+        self.report = self.output_report = report
         self.setWindowTitle("گزارش تجمیعی و ممیزی پشتیبان‌گیری (ISO 27001)")
         self.setLayoutDirection(Qt.RightToLeft)
         self._setup_ui()
@@ -67,6 +67,7 @@ class PeriodicReportDialog(QDialog):
         # کارت‌های خلاصه
         strip = QHBoxLayout()
         strip.setSpacing(10)
+        self.stats = []
         for caption, val, tone in [
             ("تعداد برگه‌های ماهانه", self.report.total_sheets, "primary"),
             ("مجموع کل نوبت‌های بکاپ", self.report.total_backup_days, "success"),
@@ -79,6 +80,7 @@ class PeriodicReportDialog(QDialog):
             lbl_c = QLabel(caption)
             lbl_c.setObjectName("Muted")
             lbl_v = QLabel(jalali.to_persian_digits(val))
+            self.stats.append(lbl_v)
             lbl_v.setObjectName("StatValue")
             set_tone(lbl_v, tone)
             c_lay.addWidget(lbl_c)
@@ -157,6 +159,8 @@ class PeriodicReportDialog(QDialog):
 
         fast_populate_table(self.table, _fill)
         layout.addWidget(self.table, 1)
+        layout.addWidget(self.table.selection_control(output=True))
+        self.table.itemSelectionChanged.connect(self._selection_changed)
 
         # دکمه‌های چاپ و خروجی
         btns = QHBoxLayout()
@@ -164,12 +168,12 @@ class PeriodicReportDialog(QDialog):
 
         btn_preview = QPushButton("پیش‌نمایش چاپ (A4 افقی)")
         btn_preview.setCursor(Qt.PointingHandCursor)
-        btn_preview.clicked.connect(lambda: show_print_preview(self.report, self))
+        btn_preview.clicked.connect(lambda: show_print_preview(self.output_report, self))
 
         btn_print = QPushButton("چاپ مستقیم...")
         set_variant(btn_print, "ghost")
         btn_print.setCursor(Qt.PointingHandCursor)
-        btn_print.clicked.connect(lambda: print_report_direct(self.report, self))
+        btn_print.clicked.connect(lambda: print_report_direct(self.output_report, self))
 
         btn_pdf = QPushButton("ذخیره فایل PDF")
         btn_pdf.setCursor(Qt.PointingHandCursor)
@@ -192,6 +196,16 @@ class PeriodicReportDialog(QDialog):
         btns.addWidget(btn_close)
         layout.addLayout(btns)
 
+    def _selection_changed(self):
+        indices = sorted(i.row() for i in self.table.selectionModel().selectedRows())
+        rep = self.report
+        if indices:
+            rep = summarize_rows([rep.matrix_rows[i] for i in indices], rep.period_label,
+                                 rep.filter_summary + " | انتخاب دستی", rep.generated_by_account)
+        self.output_report = rep
+        for label, value in zip(self.stats, (rep.total_sheets, rep.total_backup_days, rep.unique_services_count)):
+            label.setText(jalali.to_persian_digits(value))
+
     def _save_pdf(self):
         path, _ = QFileDialog.getSaveFileName(
             self,
@@ -201,11 +215,9 @@ class PeriodicReportDialog(QDialog):
         )
         if not path:
             return
-        try:
-            export_report_to_pdf(self.report, path)
-            QMessageBox.information(self, "موفق", f"فایل PDF با موفقیت ذخیره شد:\n{path}")
-        except Exception as exc:
-            QMessageBox.critical(self, "خطا", f"تولید فایل PDF ممکن نشد:\n{exc}")
+        report = self.output_report
+        run_export_task(self, lambda: export_report_to_pdf(report, path),
+                        f"فایل PDF ذخیره شد:\n{path}", "خطا در تولید PDF")
 
     def _save_excel(self):
         path, _ = QFileDialog.getSaveFileName(
@@ -216,8 +228,9 @@ class PeriodicReportDialog(QDialog):
         )
         if not path:
             return
+        report = self.output_report
         run_export_task(
             self,
-            lambda: export_report_to_excel(self.report, path),
+            lambda: export_report_to_excel(report, path),
             success_message=f"فایل Excel ممیزی با موفقیت ذخیره شد:\n{path}",
         )

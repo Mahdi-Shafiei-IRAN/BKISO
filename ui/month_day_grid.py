@@ -47,8 +47,8 @@ class JalaliMonthDayGrid(QWidget):
             ("✓ همه روزها", self.select_all_days),
             ("شنبه تا چهارشنبه", self.select_sat_to_wed),
             ("همه به‌جز جمعه‌ها", self.select_except_fridays),
-            ("فقط پنجشنبه‌ها", lambda: self.select_specific_weekdays({5})),
-            ("فقط شنبه‌ها", lambda: self.select_specific_weekdays({0})),
+            ("فقط یکشنبه‌ها", lambda: self.select_specific_weekdays({1})),
+            ("فقط دوشنبه‌ها", lambda: self.select_specific_weekdays({2})),
             ("✕ پاک کردن همه", self.clear_all_days),
         ]
         for text, slot in presets:

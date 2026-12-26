@@ -89,15 +89,6 @@ def build_periodic_audit_report(
     )
 
     matrix_rows: list[AuditMatrixRow] = []
-    day_rows: list[AuditDayDetailRow] = []
-
-    by_service: dict[str, int] = {}
-    by_type: dict[str, int] = {}
-    by_storage: dict[str, int] = {}
-    by_operator: dict[str, int] = {}
-    by_month_map: dict[tuple[int, int], int] = {}
-    service_keys = set()
-
     for sh in ordered:
         jy, jm = int(sh.jalali_year), int(sh.jalali_month)
         dim = jalali.days_in_month(jy, jm)
@@ -111,8 +102,6 @@ def build_periodic_audit_report(
         days_tuple = tuple(sorted(d.jalali_day for d in sh.days if 1 <= d.jalali_day <= dim))
         cnt = len(days_tuple)
 
-        service_display = f"{s_code} — {s_title}" if s_code != "-" else s_title
-        service_keys.add(service_display)
 
         matrix_rows.append(
             AuditMatrixRow(
@@ -132,6 +121,26 @@ def build_periodic_audit_report(
             )
         )
 
+    return summarize_rows(matrix_rows, period_label, filter_summary, generated_by_account)
+
+
+def summarize_rows(matrix_rows, period_label, filter_summary, generated_by_account):
+    day_rows: list[AuditDayDetailRow] = []
+
+    by_service: dict[str, int] = {}
+    by_type: dict[str, int] = {}
+    by_storage: dict[str, int] = {}
+    by_operator: dict[str, int] = {}
+    by_month_map: dict[tuple[int, int], int] = {}
+    service_keys = set()
+
+    for row in matrix_rows:
+        jy, jm, m_name = row.jalali_year, row.jalali_month, row.month_name
+        s_code, s_title = row.service_code, row.service_title
+        b_type, st_type, op_title = row.backup_type, row.storage_type, row.operator_title
+        days_tuple, cnt = row.checked_days, row.total_days
+        service_display = f"{s_code} — {s_title}" if s_code != "-" else s_title
+        service_keys.add(service_display)
         by_service[service_display] = by_service.get(service_display, 0) + cnt
         by_type[b_type] = by_type.get(b_type, 0) + cnt
         by_storage[st_type] = by_storage.get(st_type, 0) + cnt

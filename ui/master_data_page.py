@@ -4,7 +4,6 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
-    QComboBox,
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
@@ -27,6 +26,7 @@ from services.master_data_service import ValidationError
 from ui.theme import set_variant, theme, tone_color
 from ui.widgets import (
     RtlTableWidget,
+    StableComboBox,
     bind_debounced_search,
     configure_responsive_table,
     fast_populate_table,
@@ -187,7 +187,7 @@ class MasterEntityEditor(QWidget):
         self.table.setHorizontalHeaderLabels(headers)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
+        layout.addWidget(self.table.selection_control())
         self.table.setAlternatingRowColors(True)
         self.table.verticalHeader().setVisible(False)
         configure_responsive_table(self.table)
@@ -203,6 +203,8 @@ class MasterEntityEditor(QWidget):
         layout.addWidget(self.table, 1)
 
     def load_data(self):
+        if len(self.table.selectionModel().selectedRows()) > 1:
+            self.clear_form()
         selected_id = self.editing_id
         self.items = mds.list_items(self.db, self.kind, active_only=False)
         self.usage_map = mds.usage_counts_map(self.db, self.kind)
@@ -264,12 +266,27 @@ class MasterEntityEditor(QWidget):
 
     def _selected_item(self):
         sel = self.table.selectionModel().selectedRows()
-        row = sel[0].row() if sel else self.table.currentRow()
+        row = sel[0].row() if len(sel) == 1 else -1
         if 0 <= row < len(self.items):
             return self.items[row]
         return None
 
+    def _enable_single_edit(self, enabled):
+        for widget in (self.btn_save, self.btn_up, self.btn_down, self.txt_title,
+                       self.txt_code, self.txt_desc, self.chk_active):
+            if widget is not None:
+                widget.setEnabled(enabled)
+
     def _on_row_selected(self):
+        count = len(self.table.selectionModel().selectedRows())
+        self._enable_single_edit(count <= 1)
+        if count > 1:
+            self.editing_id = None
+            self.lbl_mode.setText(f"{count} مورد برای حذف یا تغییر وضعیت انتخاب شده است")
+            return
+        if not count:
+            self.clear_form()
+            return
         item = self._selected_item()
         if not item:
             return
@@ -283,6 +300,7 @@ class MasterEntityEditor(QWidget):
         self.lbl_mode.setText(f"حالت: در حال ویرایش «{item.title}»")
 
     def clear_form(self):
+        self._enable_single_edit(True)
         self.editing_id = None
         self.txt_title.clear()
         if self.txt_code is not None:
@@ -326,7 +344,37 @@ class MasterEntityEditor(QWidget):
         finally:
             self.btn_save.setEnabled(True)
 
+    def _handle_batch(self, deleting):
+        items = [self.items[i.row()] for i in self.table.selectionModel().selectedRows()]
+        if len(items) < 2:
+            return False
+        if deleting:
+            changes = {it.id: False if self.usage_map.get(it.id) else None for it in items}
+            removed = sum(value is None for value in changes.values())
+            question = (f"{removed} مورد بدون سابقه حذف و "
+                        f"{len(items) - removed} مورد دارای سابقه غیرفعال شود؟")
+        else:
+            changes = {it.id: not it.is_active for it in items}
+            question = f"{sum(changes.values())} مورد فعال و {len(items) - sum(changes.values())} مورد غیرفعال شود؟"
+        if QMessageBox.question(self, "تأیید تغییر گروهی", question,
+                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
+            try:
+                mds.apply_batch(self.db, self.kind, changes, self.auth_username)
+            except ValidationError as exc:
+                QMessageBox.warning(self, "خطا", str(exc))
+                return True
+            except Exception:
+                log.exception("Master data batch failed")
+                QMessageBox.warning(self, "خطا", "تغییر گروهی انجام نشد.")
+                return True
+            self.clear_form()
+            self.load_data()
+            self.changed.emit()
+        return True
+
     def toggle_selected_active(self):
+        if self._handle_batch(False):
+            return
         item = self._selected_item()
         if not item:
             QMessageBox.information(self, "توجه", "ابتدا یک ردیف را از جدول انتخاب کنید.")
@@ -344,6 +392,8 @@ class MasterEntityEditor(QWidget):
             QMessageBox.warning(self, "خطا", str(exc))
 
     def delete_selected(self):
+        if self._handle_batch(True):
+            return
         item = self._selected_item()
         if not item:
             QMessageBox.information(self, "توجه", "ابتدا یک ردیف را از جدول انتخاب کنید.")
@@ -454,7 +504,7 @@ class AuditAndSecuritySubPage(QWidget):
         self.txt_search.setClearButtonEnabled(True)
         bind_debounced_search(self.txt_search, self.load_data)
 
-        self.cmb_entity = QComboBox()
+        self.cmb_entity = StableComboBox()
         for label, key in [
             ("همه بخش‌ها", None),
             ("برگه‌های گزارش بکاپ", "BACKUP_SHEET"),
@@ -477,10 +527,19 @@ class AuditAndSecuritySubPage(QWidget):
         bar.addWidget(QLabel("بخش:"))
         bar.addWidget(self.cmb_entity, 1)
         bar.addWidget(btn_refresh)
+        btn_delete = QPushButton("حذف انتخاب‌ها")
+        set_variant(btn_delete, "danger")
+        btn_delete.clicked.connect(self._delete_events)
+        bar.addWidget(btn_delete)
         layout.addLayout(bar)
 
         self.table = RtlTableWidget()
         self.table.setColumnCount(5)
+        controls = QHBoxLayout()
+        controls.addWidget(self.table.selection_control())
+        controls.addStretch()
+        controls.addWidget(QLabel("نگهداری تاریخچه مشترک: ۷ روز"))
+        layout.addLayout(controls)
         self.table.setHorizontalHeaderLabels(
             ["زمان (شمسی)", "حساب مشترک", "نوع عملیات", "بخش", "شرح عملیات"]
         )
@@ -494,6 +553,25 @@ class AuditAndSecuritySubPage(QWidget):
             hdr.setSectionResizeMode(c, QHeaderView.ResizeToContents)
         hdr.setSectionResizeMode(4, QHeaderView.Stretch)
         layout.addWidget(self.table, 1)
+
+    def _delete_events(self):
+        ids = [self._events[i.row()].id for i in self.table.selectionModel().selectedRows()]
+        if not ids:
+            QMessageBox.information(self, "تاریخچه", "ابتدا ردیف‌های مورد نظر را انتخاب کنید.")
+            return
+        if QMessageBox.question(self, "حذف از تاریخچه مشترک",
+                                f"{len(ids)} رویداد برای همه کاربران حذف شود؟",
+                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        try:
+            audit_service.purge_events(self.db, ids)
+            self.db.commit()
+        except Exception:
+            self.db.rollback()
+            log.exception("Audit deletion failed")
+            QMessageBox.warning(self, "خطا", "حذف تاریخچه انجام نشد.")
+            return
+        self.load_data()
 
     def _change_password(self):
         try:

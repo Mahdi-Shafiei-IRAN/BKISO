@@ -1,11 +1,25 @@
-"""ثبت تغییرناپذیر (Append-Only) رخدادهای سیستمی برای ممیزی ISO 27001."""
-from datetime import datetime
+"""ثبت و پاک‌سازی تاریخچه عملیات."""
+from datetime import datetime, timedelta
 import json
 
 from sqlalchemy.orm import Session
 
 from database.models import AuditEvent
 from utils import jalali
+
+
+def purge_events(db, ids):
+    return db.query(AuditEvent).filter(AuditEvent.id.in_(ids)).delete(synchronize_session=False)
+
+
+def purge_expired():
+    from database.connection import SessionLocal
+
+    cutoff = datetime.now() - timedelta(days=7)
+    with SessionLocal.begin() as db:
+        return db.query(AuditEvent).filter(AuditEvent.occurred_at < cutoff).delete(
+            synchronize_session=False
+        )
 
 
 def add_audit_event(

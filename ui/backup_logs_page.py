@@ -2,7 +2,6 @@
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QComboBox,
     QFileDialog,
     QFrame,
     QGridLayout,
@@ -32,6 +31,7 @@ from ui.sheet_detail_dialog import SheetDetailDialog
 from ui.theme import set_tone, set_variant
 from ui.widgets import (
     RtlTableWidget,
+    StableComboBox,
     bind_debounced_search,
     configure_responsive_table,
     fast_populate_table,
@@ -40,7 +40,6 @@ from ui.widgets import (
 from utils import jalali
 from utils.logger import log
 
-PAGE_SIZE = 50
 
 
 class BackupLogsPage(QWidget):
@@ -51,9 +50,6 @@ class BackupLogsPage(QWidget):
         self.db = db_session
         self.auth_username = auth_username
         self._syncing_form = False
-        self._current_page = 1
-        self._total_pages = 1
-        self._page_items = []
         self._all_filtered = []
         self._setup_ui()
         self.reload_master_combos()
@@ -87,10 +83,10 @@ class BackupLogsPage(QWidget):
         row1.setHorizontalSpacing(10)
         row1.setVerticalSpacing(4)
 
-        self.cmb_service = QComboBox()
-        self.cmb_operator = QComboBox()
-        self.cmb_backup_type = QComboBox()
-        self.cmb_storage_type = QComboBox()
+        self.cmb_service = StableComboBox()
+        self.cmb_operator = StableComboBox()
+        self.cmb_backup_type = StableComboBox()
+        self.cmb_storage_type = StableComboBox()
 
         row1.addWidget(QLabel("۱. نام سرویس بکاپ:"), 0, 0)
         row1.addWidget(self.cmb_service, 1, 0)
@@ -114,7 +110,7 @@ class BackupLogsPage(QWidget):
         row2 = QHBoxLayout()
         row2.setSpacing(8)
 
-        self.cmb_year = QComboBox()
+        self.cmb_year = StableComboBox()
         cur_y, cur_m = jalali.current_jalali_ym()
         for y in range(cur_y + 2, cur_y - 7, -1):
             self.cmb_year.addItem(jalali.to_persian_digits(y), y)
@@ -122,7 +118,7 @@ class BackupLogsPage(QWidget):
         if idx_y >= 0:
             self.cmb_year.setCurrentIndex(idx_y)
 
-        self.cmb_month = QComboBox()
+        self.cmb_month = StableComboBox()
         for m in range(1, 13):
             self.cmb_month.addItem(f"{jalali.to_persian_digits(m)} — {jalali.month_name(m)}", m)
         self.cmb_month.setCurrentIndex(cur_m - 1)
@@ -230,9 +226,9 @@ class BackupLogsPage(QWidget):
         f_row1 = QHBoxLayout()
         f_row1.setSpacing(6)
 
-        self.f_year = QComboBox()
-        self.f_month_from = QComboBox()
-        self.f_month_to = QComboBox()
+        self.f_year = StableComboBox()
+        self.f_month_from = StableComboBox()
+        self.f_month_to = StableComboBox()
         for m in range(1, 13):
             lbl = f"{jalali.to_persian_digits(m)} - {jalali.month_name(m)}"
             self.f_month_from.addItem(lbl, m)
@@ -240,10 +236,10 @@ class BackupLogsPage(QWidget):
         self.f_month_from.setCurrentIndex(0)
         self.f_month_to.setCurrentIndex(11)
 
-        self.f_service = QComboBox()
-        self.f_operator = QComboBox()
-        self.f_backup_type = QComboBox()
-        self.f_storage_type = QComboBox()
+        self.f_service = StableComboBox()
+        self.f_operator = StableComboBox()
+        self.f_backup_type = StableComboBox()
+        self.f_storage_type = StableComboBox()
 
         f_row1.addWidget(QLabel("سال:"))
         f_row1.addWidget(self.f_year)
@@ -268,9 +264,9 @@ class BackupLogsPage(QWidget):
         self.txt_search = QLineEdit()
         self.txt_search.setPlaceholderText("جست‌وجو در نام سرویس، کد، کارشناس، نوع بکاپ، ماه یا توضیحات...")
         self.txt_search.setClearButtonEnabled(True)
-        bind_debounced_search(self.txt_search, self._reset_page_and_refresh)
+        bind_debounced_search(self.txt_search, self.refresh_table)
 
-        self.cmb_sort = QComboBox()
+        self.cmb_sort = StableComboBox()
         for label, key in [
             ("جدیدترین سال و ماه", "ym_desc"),
             ("قدیمی‌ترین سال و ماه (فروردین ← اسفند)", "ym_asc"),
@@ -294,7 +290,7 @@ class BackupLogsPage(QWidget):
         btn_detail.setCursor(Qt.PointingHandCursor)
         btn_detail.clicked.connect(self.show_selected_details)
 
-        btn_del = QPushButton("حذف")
+        btn_del = QPushButton("حذف انتخاب‌ها")
         set_variant(btn_del, "danger")
         btn_del.setCursor(Qt.PointingHandCursor)
         btn_del.clicked.connect(self.delete_selected_sheet)
@@ -335,7 +331,7 @@ class BackupLogsPage(QWidget):
             self.f_storage_type,
             self.cmb_sort,
         ):
-            f_cmb.currentIndexChanged.connect(self._reset_page_and_refresh)
+            f_cmb.currentIndexChanged.connect(self.refresh_table)
 
         # جدول سوابق
         self.table = RtlTableWidget()
@@ -354,7 +350,6 @@ class BackupLogsPage(QWidget):
         )
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.setAlternatingRowColors(True)
         self.table.verticalHeader().setVisible(False)
         self.table.setMinimumHeight(230)
@@ -368,24 +363,13 @@ class BackupLogsPage(QWidget):
         hdr.setSectionResizeMode(7, QHeaderView.Stretch)
         h_layout.addWidget(self.table, 1)
 
-        # نوار صفحه‌بندی پایین جدول
-        page_bar = QHBoxLayout()
-        self.lbl_page_info = QLabel("")
-        self.lbl_page_info.setObjectName("Muted")
-
-        self.btn_prev_page = QPushButton("صفحه قبل")
-        set_variant(self.btn_prev_page, "ghost")
-        self.btn_prev_page.clicked.connect(lambda: self._go_page(self._current_page - 1))
-
-        self.btn_next_page = QPushButton("صفحه بعد")
-        set_variant(self.btn_next_page, "ghost")
-        self.btn_next_page.clicked.connect(lambda: self._go_page(self._current_page + 1))
-
-        page_bar.addWidget(self.lbl_page_info)
-        page_bar.addStretch()
-        page_bar.addWidget(self.btn_prev_page)
-        page_bar.addWidget(self.btn_next_page)
-        h_layout.addLayout(page_bar)
+        bar = QHBoxLayout()
+        bar.addWidget(self.table.selection_control(output=True))
+        bar.addStretch()
+        self.lbl_totals = QLabel()
+        self.lbl_totals.setObjectName("Muted")
+        bar.addWidget(self.lbl_totals)
+        h_layout.addLayout(bar)
 
         layout.addWidget(hist_box, 1)
 
@@ -393,7 +377,7 @@ class BackupLogsPage(QWidget):
         outer.addWidget(scroll)
 
     # ------------------------------------------------------------------ بارگذاری مقادیر پایه
-    def _populate_combo(self, cmb: QComboBox, items, label_fn, all_placeholder: str | None = None):
+    def _populate_combo(self, cmb: StableComboBox, items, label_fn, all_placeholder: str | None = None):
         prev = cmb.currentData()
         cmb.blockSignals(True)
         cmb.clear()
@@ -652,18 +636,9 @@ class BackupLogsPage(QWidget):
             cmb.setCurrentIndex(idx)
             cmb.blockSignals(False)
         self.txt_search.clear()
-        self._reset_page_and_refresh()
-
-    def _reset_page_and_refresh(self, *_):
-        self._current_page = 1
         self.refresh_table()
 
-    def _go_page(self, new_page: int):
-        if 1 <= new_page <= self._total_pages:
-            self._current_page = new_page
-            self.refresh_table()
-
-    def refresh_table(self):
+    def refresh_table(self, *_):
         res = bss.query_sheets(
             self.db,
             jalali_year=self.f_year.currentData(),
@@ -675,25 +650,19 @@ class BackupLogsPage(QWidget):
             storage_type_id=self.f_storage_type.currentData(),
             search=self.txt_search.text(),
             sort_by=self.cmb_sort.currentData() or "ym_desc",
-            page=self._current_page,
-            page_size=PAGE_SIZE,
         )
         end_read_transaction(self.db)
 
-        self._page_items = res["items"]
         self._all_filtered = res["all_filtered"]
-        self._current_page = res["page"]
-        self._total_pages = res["total_pages"]
 
         self.kpi_labels["sheets"].setText(jalali.to_persian_digits(res["total_sheets"]))
         self.kpi_labels["days"].setText(jalali.to_persian_digits(res["total_backup_days"]))
         self.kpi_labels["services"].setText(jalali.to_persian_digits(res["covered_services"]))
 
-        offset = (self._current_page - 1) * PAGE_SIZE
 
         def _fill():
-            self.table.setRowCount(len(self._page_items))
-            for r, sh in enumerate(self._page_items):
+            self.table.setRowCount(len(self._all_filtered))
+            for r, sh in enumerate(self._all_filtered):
                 days = sh.checked_day_numbers()
                 days_preview = "، ".join(jalali.to_persian_digits(d) for d in days[:18])
                 if len(days) > 18:
@@ -707,7 +676,7 @@ class BackupLogsPage(QWidget):
                 ym_txt = jalali.month_label(sh.jalali_year, sh.jalali_month)
 
                 cells = [
-                    (jalali.to_persian_digits(offset + r + 1), Qt.AlignCenter),
+                    (jalali.to_persian_digits(r + 1), Qt.AlignCenter),
                     (ym_txt, Qt.AlignCenter),
                     (svc_txt, Qt.AlignRight | Qt.AlignVCenter),
                     (sh.backup_type_snapshot, Qt.AlignCenter),
@@ -723,20 +692,18 @@ class BackupLogsPage(QWidget):
 
         fast_populate_table(self.table, _fill)
 
-        self.lbl_page_info.setText(
-            f"صفحه {jalali.to_persian_digits(self._current_page)} از "
-            f"{jalali.to_persian_digits(self._total_pages)}  |  "
+        self.lbl_totals.setText(
             f"تعداد برگه‌ها: {jalali.to_persian_digits(res['total_sheets'])}  |  "
             f"کل روزهای بکاپ: {jalali.to_persian_digits(res['total_backup_days'])}"
         )
-        self.btn_prev_page.setEnabled(self._current_page > 1)
-        self.btn_next_page.setEnabled(self._current_page < self._total_pages)
 
     def _selected_sheet(self):
         sel = self.table.selectionModel().selectedRows()
-        row = sel[0].row() if sel else self.table.currentRow()
-        if 0 <= row < len(self._page_items):
-            return self._page_items[row]
+        row = self.table.currentRow()
+        if not self.table.selectionModel().isRowSelected(row):
+            row = sel[0].row() if sel else -1
+        if 0 <= row < len(self._all_filtered):
+            return self._all_filtered[row]
         return None
 
     def show_selected_details(self):
@@ -784,27 +751,33 @@ class BackupLogsPage(QWidget):
         self.sync_calendar_with_selection()
 
     def delete_selected_sheet(self):
-        sh = self._selected_sheet()
-        if not sh:
+        sheets = [self._all_filtered[i.row()] for i in self.table.selectionModel().selectedRows()]
+        if not sheets:
             QMessageBox.information(self, "توجه", "ابتدا یک برگه را از جدول پایین انتخاب کنید.")
             return
+        ids = [s.id for s in sheets]
+        sh = sheets[0]
         ym_fa = jalali.month_label(sh.jalali_year, sh.jalali_month)
         confirm = QMessageBox.question(
             self,
             "تأیید حذف برگه",
-            f"آیا از حذف برگه بکاپ «{sh.service_title_snapshot}» مربوط به «{ym_fa}» مطمئن هستید؟",
+            f"برگه بکاپ «{sh.service_title_snapshot}» مربوط به «{ym_fa}» حذف شود؟"
+            if len(ids) == 1 else f"هر {jalali.to_persian_digits(len(ids))} برگه انتخاب‌شده حذف شود؟",
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.No,
         )
         if confirm != QMessageBox.Yes:
             return
         try:
-            bss.delete_monthly_sheet(self.db, sh.id, auth_account=self.auth_username)
+            bss.delete_monthly_sheets(self.db, ids, auth_account=self.auth_username)
             self.sync_calendar_with_selection()
             self.refresh_table()
-            QMessageBox.information(self, "موفق", "برگه مورد نظر حذف شد.")
+            QMessageBox.information(self, "موفق", "برگه‌های انتخاب‌شده حذف شدند.")
         except ValidationError as exc:
             QMessageBox.warning(self, "خطا", str(exc))
+        except Exception:
+            log.exception("Sheet deletion failed")
+            QMessageBox.warning(self, "خطا", "عملیات حذف کامل نشد. جدول را دوباره بارگذاری کنید.")
 
     # ------------------------------------------------------------------ ساخت DTO گزارش ممیزی
     def _build_current_audit_report(self):
@@ -829,8 +802,11 @@ class BackupLogsPage(QWidget):
             parts.append(f"بستر: {self.f_storage_type.currentText()}")
         filter_summary = " | ".join(parts) if parts else "همه سرویس‌ها و انواع بکاپ"
 
+        chosen = [self._all_filtered[i.row()] for i in self.table.selectionModel().selectedRows()]
+        if chosen:
+            filter_summary += " | برگه‌های انتخاب‌شده"
         return report_service.build_periodic_audit_report(
-            self._all_filtered,
+            chosen or self._all_filtered,
             period_label=period_label,
             filter_summary=filter_summary,
             generated_by_account=self.auth_username,
@@ -857,12 +833,8 @@ class BackupLogsPage(QWidget):
         )
         if not path:
             return
-        try:
-            export_report_to_pdf(rep, path)
-            QMessageBox.information(self, "موفق", f"فایل PDF ممیزی با موفقیت ذخیره شد:\n{path}")
-        except Exception as exc:
-            log.exception("PDF export failed")
-            QMessageBox.critical(self, "خطا", f"تولید فایل PDF با خطا مواجه شد:\n{exc}")
+        run_export_task(self, lambda: export_report_to_pdf(rep, path),
+                        f"فایل PDF ذخیره شد:\n{path}", "خطا در تولید PDF")
 
     def export_excel_direct(self):
         if not self._all_filtered:

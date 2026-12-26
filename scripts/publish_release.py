@@ -35,6 +35,7 @@ def main():
     parser.add_argument("--version")
     parser.add_argument("--installer")
     parser.add_argument("--notes", default="")
+    parser.add_argument("--prompt-notes", action="store_true")
     parser.add_argument("--db")
     args = parser.parse_args()
 
@@ -46,7 +47,11 @@ def main():
     if not os.path.exists(installer):
         sys.exit(f"فایل نصبی پیدا نشد: {installer}")
 
+    if args.prompt_notes:
+        args.notes = input("توضیحات نسخه برای کاربران (اختیاری): ")
     engine = create_engine(_db_url(args.db), future=True)
+    if engine.dialect.name == "sqlite":
+        engine.update_execution_options(schema_translate_map={update_service.SCHEMA_NAME: None})
     try:
         size = update_service.publish(
             engine,

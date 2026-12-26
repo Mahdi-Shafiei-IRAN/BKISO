@@ -1,5 +1,8 @@
 """پنجره اصلی سامانه مدیریت گزارش‌های پشتیبان‌گیری (با دو تب اصلی و قابلیت ادغام در شل جامع)."""
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
+from services.audit_service import purge_expired
+from ui.async_worker import FunctionWorker
+from utils.logger import log
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QMainWindow,
@@ -34,6 +37,21 @@ class MainWindow(QMainWindow):
         self._setup_ui()
         end_read_transaction(self.db_session)
         self.updater = UpdateChecker(self)
+        self.cleanup_timer = QTimer(self)
+        self.cleanup_timer.timeout.connect(self._cleanup_history)
+        self.cleanup_timer.start(24 * 60 * 60 * 1000)
+        self.cleanup_timer.singleShot(1500, self._cleanup_history)
+
+    def _cleanup_history(self):
+        if self.isVisible():
+            worker = FunctionWorker(purge_expired)
+            worker.finished.connect(self._history_cleaned)
+            worker.failed.connect(lambda error: log.error("History cleanup failed: %s", error))
+            worker.start()
+
+    def _history_cleaned(self, count):
+        if count and self.tab_master.page_audit.isVisible():
+            self.tab_master.page_audit.load_data()
 
     def _setup_ui(self):
         central = QWidget()
@@ -83,6 +101,7 @@ class MainWindow(QMainWindow):
         self.close()
 
     def closeEvent(self, event):
+        self.cleanup_timer.stop()
         try:
             self.db_session.close()
         except Exception:

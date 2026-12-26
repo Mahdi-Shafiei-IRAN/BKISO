@@ -57,6 +57,40 @@ def test_end_to_end_ui_workflow_and_audit_exports(db, qapp, dialogs, tmp_path):
     assert rep.total_sheets == 2
     assert rep.total_backup_days == 11  # ۶ روز مهر + ۵ روز آبان
 
+    from PySide6.QtCore import Qt, QPoint, QPointF
+    from PySide6.QtGui import QWheelEvent
+    from PySide6.QtTest import QTest
+    from ui.periodic_report_dialog import PeriodicReportDialog
+
+    combo = logs_page.cmb_month
+    before = combo.currentIndex()
+    wheel = QWheelEvent(QPointF(), QPointF(), QPoint(), QPoint(0, -120),
+                        Qt.NoButton, Qt.NoModifier, Qt.ScrollUpdate, False)
+    qapp.sendEvent(combo, wheel)
+    assert combo.currentIndex() == before and not wheel.isAccepted()
+    preview = PeriodicReportDialog(rep)
+    for table in (logs_page.table, preview.table):
+        def click(row):
+            pos = table.visualItemRect(table.item(row, 0)).center()
+            QTest.mouseClick(table.viewport(), Qt.LeftButton, Qt.NoModifier, pos)
+        click(0)
+        assert table.item(0, 0).checkState() == Qt.Checked
+        if table is logs_page.table:
+            assert logs_page._build_current_audit_report().total_sheets == 1
+        else:
+            assert preview.output_report.total_sheets == 1
+            assert len(preview.output_report.day_rows) == rep.matrix_rows[0].total_days
+        click(1)
+        assert table.select_all.checkState() == Qt.Checked
+        click(0)
+        assert table.item(0, 0).checkState() == Qt.Unchecked
+        assert table.item(1, 0).checkState() == Qt.Checked
+        table.select_all.click()
+        assert len(table.selectionModel().selectedRows()) == 2
+        table.select_all.click()
+        assert not table.selectionModel().selectedRows()
+    preview.close()
+
     pdf_file = str(tmp_path / "audit_report.pdf")
     export_report_to_pdf(rep, pdf_file)
     assert os.path.exists(pdf_file)
@@ -83,6 +117,16 @@ def test_end_to_end_ui_workflow_and_audit_exports(db, qapp, dialogs, tmp_path):
     ws_days = wb["ریز روزهای بکاپ"]
     assert ws_days.max_row == 12  # ۱ سرستون + ۱۱ ردیف روز بکاپ
 
+    import pytest
+    from services.master_data_service import ValidationError
+    with pytest.raises(ValidationError):
+        bss.delete_monthly_sheets(logs_page.db, [logs_page._all_filtered[0].id, 999999])
+    logs_page.refresh_table()
+    assert logs_page.table.rowCount() == 2
+    logs_page.table.selectAll()
+    logs_page.delete_selected_sheet()
+    assert logs_page.table.rowCount() == 0
+
     win.close()
 
 
@@ -107,3 +151,52 @@ def test_multi_session_concurrent_sheet_operations(db):
 
     rep = report_service.build_periodic_audit_report(res["all_filtered"], "فروردین ۱۴۰۵")
     assert rep.total_backup_days == 7
+
+
+def test_scroll_selection_and_master_batch(db, qapp, dialogs):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from ui.backup_logs_page import BackupLogsPage
+    from ui.master_data_page import MasterEntityEditor
+
+    ids = [mds.list_items(db, kind, active_only=True)[0].id
+           for kind in ("OPERATOR", "BACKUP_TYPE", "STORAGE_TYPE")]
+    for n in range(5):
+        svc = mds.save_item(db, "SERVICE", title=f"سرویس {n}")
+        for month in range(1, 13):
+            bss.save_monthly_sheet(db, svc.id, *ids, 1404, month, [1, 2])
+    page = BackupLogsPage(db, "admin")
+    page.reset_filters()
+    table = page.table
+    assert table.rowCount() == 60
+    assert not hasattr(page, "btn_next_page")
+    page.show()
+    qapp.processEvents()
+    for row in (0, 59):
+        item = table.item(row, 0)
+        table.scrollToItem(item)
+        qapp.processEvents()
+        rect = table.visualItemRect(item)
+        assert table.viewport().rect().intersects(rect)
+        QTest.mouseClick(table.viewport(), Qt.LeftButton, Qt.NoModifier, rect.center())
+        assert item.checkState() == Qt.Checked
+    report = page._build_current_audit_report()
+    assert report.total_sheets == 2 and len(report.day_rows) == 4
+    table.select_all.click()
+    assert len(table.selectionModel().selectedRows()) == 60
+    page.f_month_to.setCurrentIndex(0)
+    assert table.rowCount() == 5
+    assert not table.selectionModel().selectedRows()
+    page.close()
+
+    mds.save_item(db, "SERVICE", title="بدون سابقه")
+    editor = MasterEntityEditor(db, "admin", "SERVICE", "سرویس", "", "")
+    editor.load_data()
+    editor.table.select_all.click()
+    assert not editor.btn_save.isEnabled()
+    editor.delete_selected()
+    assert len(editor.items) == 5
+    assert all(not item.is_active for item in editor.items)
+    assert editor.btn_save.isEnabled()
+    assert bss.query_sheets(db)["total_sheets"] == 60
+    editor.close()

@@ -10,7 +10,7 @@ from database.connection import engine
 from services import update_service
 from ui.async_worker import FunctionWorker
 
-FIRST_CHECK_MS = 4500
+FIRST_CHECK_MS = 4000
 CHECK_INTERVAL_MS = 2 * 60 * 60 * 1000
 INSTALLER_ARGS = "/SILENT /SUPPRESSMSGBOXES /NORESTART /autoupdate=1"
 
@@ -89,7 +89,7 @@ class UpdateChecker(QObject):
             f"نسخه جدید برنامه ({rel['version']}) آماده نصب است.\n"
             f"نسخه فعلی شما: {update_service.current_version()}\n\n"
             + (f"تغییرات:\n{notes}\n\n" if notes else "")
-            + "با انتخاب «به‌روزرسانی»، برنامه بسته شده و پس از نصب نسخه جدید دوباره باز می‌شود."
+            + "با انتخاب «به‌روزرسانی»، برنامه بسته شده و پس از نصب نسخه جدید دوباره باز می‌شود.\nاگر تغییرات ذخیره‌نشده دارید، ابتدا «بعداً» را انتخاب کنید."
         )
         box = QMessageBox(QMessageBox.Information, "به‌روزرسانی برنامه", text, parent=self.window)
         btn_update = box.addButton("به‌روزرسانی", QMessageBox.AcceptRole)

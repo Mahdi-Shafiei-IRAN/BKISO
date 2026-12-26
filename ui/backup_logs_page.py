@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 
 from database.connection import end_read_transaction
 from services import backup_sheet_service as bss
+from services.access import principal
 from services import master_data_service as mds
 from services import report_service
 from services.master_data_service import ValidationError
@@ -48,7 +49,9 @@ class BackupLogsPage(QWidget):
     def __init__(self, db_session: Session, auth_username: str, parent=None):
         super().__init__(parent)
         self.db = db_session
-        self.auth_username = auth_username
+        actor = principal(self.db)
+        self.auth_username = actor.username
+        self.owner_id = actor.operator_id
         self._syncing_form = False
         self._all_filtered = []
         self._setup_ui()
@@ -184,6 +187,7 @@ class BackupLogsPage(QWidget):
         # اتصال تغییرات کمبوباکس‌های کلیدی به بارگذاری خودکار تیک‌های قبلی آن ماه
         for cmb in (
             self.cmb_service,
+            self.cmb_operator,
             self.cmb_backup_type,
             self.cmb_storage_type,
             self.cmb_year,
@@ -408,9 +412,11 @@ class BackupLogsPage(QWidget):
 
             self._populate_combo(self.cmb_service, active_services, lambda s: s.display_label())
             if not active_services:
-                self.cmb_service.addItem("— ابتدا در پنل مدیریت یک سرویس بکاپ تعریف کنید —", None)
+                self.cmb_service.addItem("— هنوز سرویس فعالی تعریف نشده است —", None)
 
             self._populate_combo(self.cmb_operator, active_ops, lambda o: o.title)
+            self.cmb_operator.setEnabled(self.owner_id is None)
+            self.f_operator.setEnabled(self.owner_id is None)
             self._populate_combo(self.cmb_backup_type, active_types, lambda t: t.title)
             self._populate_combo(self.cmb_storage_type, active_storages, lambda st: st.title)
 
@@ -427,7 +433,7 @@ class BackupLogsPage(QWidget):
                 self.f_operator,
                 all_ops,
                 lambda o: _fmt_filter_item(o, o.title),
-                "همه کارشناسان",
+                "همه کارشناسان" if self.owner_id is None else None,
             )
             self._populate_combo(
                 self.f_backup_type,
@@ -490,7 +496,7 @@ class BackupLogsPage(QWidget):
 
         existing = None
         if sid and btid and stid:
-            existing = bss.find_sheet(self.db, sid, btid, stid, jy, jm)
+            existing = bss.find_sheet(self.db, sid, btid, stid, jy, jm, self.cmb_operator.currentData())
         others = bss.other_backups_in_month(
             self.db,
             sid,

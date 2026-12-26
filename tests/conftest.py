@@ -22,6 +22,9 @@ def db():
     session = SessionLocal()
     try:
         _seed_defaults(session)
+        from services.access import bind_account
+        from database.models import AuthAccount
+        bind_account(session, session.query(AuthAccount).filter_by(username="admin").one())
         yield session
     finally:
         session.close()

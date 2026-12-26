@@ -1,9 +1,11 @@
-"""تب مدیریت مقادیر پایه (Master Data) + تاریخچه ممیزی و امنیت حساب مشترک."""
+"""تب مدیریت مقادیر پایه (Master Data) + تاریخچه ممیزی و امنیت حساب مدیر."""
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
+    QDialog,
+    QFormLayout,
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
@@ -20,6 +22,8 @@ from PySide6.QtWidgets import (
 from sqlalchemy.orm import Session
 
 from database.connection import end_read_transaction
+from database.models import OperatorLogin
+from services.access import require_admin
 from services import audit_service, auth_service, master_data_service as mds
 from services.auth_service import AuthError
 from services.master_data_service import ValidationError
@@ -187,7 +191,15 @@ class MasterEntityEditor(QWidget):
         self.table.setHorizontalHeaderLabels(headers)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        layout.addWidget(self.table.selection_control())
+        selection_bar = QHBoxLayout()
+        selection_bar.addWidget(self.table.selection_control())
+        selection_bar.addStretch()
+        if self.kind == "OPERATOR":
+            self.btn_login = QPushButton("تعیین نام کاربری و رمز عبور")
+            self.btn_login.setEnabled(False)
+            self.btn_login.clicked.connect(self._edit_login)
+            selection_bar.addWidget(self.btn_login)
+        layout.addLayout(selection_bar)
         self.table.setAlternatingRowColors(True)
         self.table.verticalHeader().setVisible(False)
         configure_responsive_table(self.table)
@@ -202,12 +214,68 @@ class MasterEntityEditor(QWidget):
         self.table.itemSelectionChanged.connect(self._on_row_selected)
         layout.addWidget(self.table, 1)
 
+    def _edit_login(self):
+        require_admin(self.db)
+        item = self._selected_item()
+        if not item:
+            return
+        owner = item.id
+        current = self.db.query(OperatorLogin.username).filter_by(operator_id=owner).scalar()
+        end_read_transaction(self.db)
+        dialog = QDialog(self)
+        dialog.setWindowTitle(f"دسترسی ورود — {item.title}")
+        dialog.setMinimumWidth(420)
+        form = QFormLayout(dialog)
+        note = QLabel("این حساب به تمام برگه‌های قبلی و جدید همین کارشناس دسترسی دارد."
+                      " برای جلوگیری از ورود دیگران با حساب مدیر، رمز مشترک قبلی را تغییر دهید.")
+        note.setWordWrap(True)
+        form.addRow(note)
+        username = QLineEdit(current or f"op{owner}")
+        username.setMaxLength(50)
+        password, confirmation = QLineEdit(), QLineEdit()
+        for field in (password, confirmation):
+            field.setEchoMode(QLineEdit.Password)
+        password.setPlaceholderText("حداقل ۸ کاراکتر")
+        form.addRow("نام کاربری", username)
+        form.addRow("رمز جدید", password)
+        form.addRow("تکرار رمز", confirmation)
+        if not item.is_active:
+            form.addRow(QLabel("ورود تا زمان فعال‌سازی کارشناس مسدود است."))
+        save = QPushButton("ذخیره دسترسی")
+        cancel = QPushButton("انصراف")
+        form.addRow(cancel, save)
+        cancel.clicked.connect(dialog.reject)
+
+        def submit():
+            try:
+                auth_service.set_operator_login(self.db, owner, username.text(),
+                                                password.text(), confirmation.text())
+            except AuthError as exc:
+                QMessageBox.warning(dialog, "خطا", str(exc))
+                return
+            except Exception:
+                self.db.rollback()
+                QMessageBox.warning(dialog, "خطا", "ذخیره دسترسی ممکن نشد.")
+                return
+            dialog.accept()
+
+        save.clicked.connect(submit)
+        if dialog.exec():
+            self.load_data()
+            QMessageBox.information(self, "ذخیره شد", "دسترسی ورود کارشناس ذخیره شد.")
+        password.clear()
+        confirmation.clear()
+        dialog.deleteLater()
+
     def load_data(self):
         if len(self.table.selectionModel().selectedRows()) > 1:
             self.clear_form()
         selected_id = self.editing_id
         self.items = mds.list_items(self.db, self.kind, active_only=False)
         self.usage_map = mds.usage_counts_map(self.db, self.kind)
+        if self.kind == "OPERATOR":
+            self.btn_login.setEnabled(selected_id is not None)
+            logins = dict(self.db.query(OperatorLogin.operator_id, OperatorLogin.username).all())
         end_read_transaction(self.db)
 
         def _fill():
@@ -225,7 +293,10 @@ class MasterEntityEditor(QWidget):
                     self.table.setItem(row, col, c_code)
                     col += 1
 
-                self.table.setItem(row, col, QTableWidgetItem(item.title))
+                title = item.title
+                if self.kind == "OPERATOR":
+                    title += "   |   " + logins.get(item.id, "بدون حساب ورود")
+                self.table.setItem(row, col, QTableWidgetItem(title))
                 col += 1
 
                 if self._cfg["has_desc"]:
@@ -279,6 +350,8 @@ class MasterEntityEditor(QWidget):
 
     def _on_row_selected(self):
         count = len(self.table.selectionModel().selectedRows())
+        if self.kind == "OPERATOR":
+            self.btn_login.setEnabled(count == 1)
         self._enable_single_edit(count <= 1)
         if count > 1:
             self.editing_id = None
@@ -300,6 +373,8 @@ class MasterEntityEditor(QWidget):
         self.lbl_mode.setText(f"حالت: در حال ویرایش «{item.title}»")
 
     def clear_form(self):
+        if self.kind == "OPERATOR":
+            self.btn_login.setEnabled(False)
         self._enable_single_edit(True)
         self.editing_id = None
         self.txt_title.clear()
@@ -451,7 +526,7 @@ class MasterEntityEditor(QWidget):
 
 
 class AuditAndSecuritySubPage(QWidget):
-    """زیرتب مشاهده تاریخچه عملیات سیستمی (Audit Trail) و تغییر رمز حساب مشترک."""
+    """زیرتب مشاهده تاریخچه عملیات سیستمی (Audit Trail) و تغییر رمز حساب مدیر."""
 
     def __init__(self, db_session: Session, auth_username: str, parent=None):
         super().__init__(parent)
@@ -465,12 +540,12 @@ class AuditAndSecuritySubPage(QWidget):
         layout.setContentsMargins(18, 16, 18, 16)
         layout.setSpacing(12)
 
-        title = QLabel("امنیت حساب مشترک و تاریخچه عملیات سیستمی")
+        title = QLabel("امنیت حساب مدیر و تاریخچه عملیات سیستمی")
         title.setObjectName("PageTitle")
         layout.addWidget(title)
 
-        # کارت تغییر رمز حساب مشترک
-        pwd_box = QGroupBox(f"تغییر رمز عبور حساب مشترک ({self.auth_username})")
+        # کارت تغییر رمز حساب مدیر
+        pwd_box = QGroupBox(f"تغییر رمز عبور حساب مدیر ({self.auth_username})")
         pwd_layout = QHBoxLayout(pwd_box)
         pwd_layout.setSpacing(8)
 
@@ -480,7 +555,7 @@ class AuditAndSecuritySubPage(QWidget):
 
         self.txt_new_pwd = QLineEdit()
         self.txt_new_pwd.setEchoMode(QLineEdit.Password)
-        self.txt_new_pwd.setPlaceholderText("رمز عبور جدید (حداقل ۴ کاراکتر)...")
+        self.txt_new_pwd.setPlaceholderText("رمز عبور جدید (حداقل ۸ کاراکتر)...")
 
         self.txt_confirm_pwd = QLineEdit()
         self.txt_confirm_pwd.setEchoMode(QLineEdit.Password)
@@ -541,7 +616,7 @@ class AuditAndSecuritySubPage(QWidget):
         controls.addWidget(QLabel("نگهداری تاریخچه مشترک: ۷ روز"))
         layout.addLayout(controls)
         self.table.setHorizontalHeaderLabels(
-            ["زمان (شمسی)", "حساب مشترک", "نوع عملیات", "بخش", "شرح عملیات"]
+            ["زمان (شمسی)", "نام کاربری", "نوع عملیات", "بخش", "شرح عملیات"]
         )
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -586,7 +661,7 @@ class AuditAndSecuritySubPage(QWidget):
             self.txt_new_pwd.clear()
             self.txt_confirm_pwd.clear()
             self.load_data()
-            QMessageBox.information(self, "موفق", "رمز عبور حساب مشترک با موفقیت تغییر یافت.")
+            QMessageBox.information(self, "موفق", "رمز عبور حساب مدیر با موفقیت تغییر یافت.")
         except AuthError as exc:
             QMessageBox.warning(self, "خطا", str(exc))
 
@@ -645,6 +720,7 @@ class MasterDataPage(QWidget):
 
     def __init__(self, db_session: Session, auth_username: str, parent=None):
         super().__init__(parent)
+        require_admin(db_session)
         self.db = db_session
         self.auth_username = auth_username
         self._setup_ui()
@@ -674,10 +750,10 @@ class MasterDataPage(QWidget):
             self.db,
             self.auth_username,
             kind="OPERATOR",
-            page_title="مدیریت کارشناسان (عناوین کدگذاری‌شده)",
+            page_title="مدیریت کارشناسان و حساب‌های ورود",
             subtitle_hint=(
-                "برای رعایت محرمانگی ممیزی ISO 27001، هیچ نام و نام خانوادگی شخصی وارد نکنید؛ "
-                "صرفاً کدهایی مانند «کارشناس ۱»، «کارشناس ۲»، «کارشناس ۳» را تعریف و مدیریت کنید."
+                "ابتدا رمز مدیر را در «تاریخچه تغییرات و رمز عبور» خصوصی کنید. "
+                "برای تعریف یا تغییر رمز، یک کارشناس را تیک بزنید. غیرفعال‌سازی کارشناس ورود او را می‌بندد."
             ),
             title_placeholder="مثلاً: کارشناس ۴",
         )
@@ -715,7 +791,7 @@ class MasterDataPage(QWidget):
             editor.changed.connect(self.data_changed.emit)
 
         self.inner_tabs.addTab(self.page_services, "سرویس‌های بکاپ")
-        self.inner_tabs.addTab(self.page_operators, "کارشناسان (۱، ۲، ۳)")
+        self.inner_tabs.addTab(self.page_operators, "کارشناسان و دسترسی ورود")
         self.inner_tabs.addTab(self.page_backup_types, "انواع بکاپ")
         self.inner_tabs.addTab(self.page_storage_types, "نوع بستر ذخیره‌سازی")
         self.inner_tabs.addTab(self.page_audit, "تاریخچه تغییرات و رمز عبور")

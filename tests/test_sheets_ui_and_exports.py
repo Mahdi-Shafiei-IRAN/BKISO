@@ -138,6 +138,7 @@ def test_multi_session_concurrent_sheet_operations(db):
     stypes = mds.list_items(db, "STORAGE_TYPE", active_only=True)
 
     with SessionLocal() as s1, SessionLocal() as s2:
+        s1.info["actor"] = s2.info["actor"] = db.info["actor"]
         bss.save_monthly_sheet(
             s1, svc.id, ops[0].id, btypes[0].id, stypes[0].id, 1405, 1, [1, 2, 3]
         )

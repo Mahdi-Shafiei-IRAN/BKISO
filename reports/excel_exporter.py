@@ -211,7 +211,7 @@ def export_report_to_excel(report: PeriodicAuditReport, filepath: str) -> str:
         ("بازه زمانی گزارش", report.period_label, False),
         ("دامنه فیلتر", report.filter_summary, False),
         ("زمان تولید گزارش (شمسی)", report.generated_at_jalali, False),
-        ("شناسه حساب مشترک", report.generated_by_account, False),
+        ("شناسه حساب", report.generated_by_account, False),
         ("تعداد برگه‌های ماهانه", report.total_sheets, False),
         ("مجموع کل نوبت‌های پشتیبان‌گیری (روزها)", report.total_backup_days, False),
         ("تعداد سرویس‌های پوشش‌داده‌شده", report.unique_services_count, False),

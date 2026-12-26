@@ -1,10 +1,12 @@
-"""احراز هویت امن حساب مشترک مدیر با هش bcrypt و محافظت در برابر تلاش‌های ناموفق."""
+"""احراز هویت مدیر و کارشناسان با هش bcrypt و محافظت در برابر تلاش‌های ناموفق."""
 from datetime import datetime, timedelta
 
 import bcrypt
 from sqlalchemy.orm import Session
 
-from database.models import AuthAccount
+from sqlalchemy.exc import IntegrityError
+from database.models import AuthAccount, OperatorLogin, OperatorItem
+from services.access import bind_account, require_admin
 from services.audit_service import add_audit_event
 
 MAX_FAILED_ATTEMPTS = 5
@@ -28,14 +30,16 @@ def verify_password(plain: str, password_hash: str) -> bool:
         return False
 
 
-def authenticate(db: Session, username: str, password: str) -> AuthAccount:
+def authenticate(db: Session, username: str, password: str) -> AuthAccount | OperatorLogin:
+    db.info.pop("actor", None)
     username = (username or "").strip()
     if not username:
         raise AuthError("نام کاربری را وارد کنید.")
     if not password:
         raise AuthError("رمز عبور را وارد کنید.")
 
-    account = db.query(AuthAccount).filter(AuthAccount.username == username).first()
+    model = AuthAccount if username == "admin" else OperatorLogin
+    account = db.query(model).populate_existing().filter_by(username=username).first()
     now = datetime.now()
 
     if account and account.locked_until and account.locked_until > now:
@@ -52,7 +56,7 @@ def authenticate(db: Session, username: str, password: str) -> AuthAccount:
                 account.failed_attempts = 0
         add_audit_event(
             db,
-            auth_account=username,
+            auth_account=username[:50],
             action="LOGIN_FAIL",
             entity_type="AUTH",
             summary=f"تلاش ناموفق برای ورود با شناسه «{username}»",
@@ -60,7 +64,9 @@ def authenticate(db: Session, username: str, password: str) -> AuthAccount:
         db.commit()
         raise AuthError("نام کاربری یا رمز عبور اشتباه است.")
 
-    if not account.is_active:
+    enabled = (account.is_active if isinstance(account, AuthAccount) else
+               db.query(OperatorItem.is_active).filter_by(id=account.operator_id).scalar())
+    if not enabled:
         raise AuthError("این حساب غیرفعال است.")
 
     if account.failed_attempts or account.locked_until:
@@ -68,7 +74,43 @@ def authenticate(db: Session, username: str, password: str) -> AuthAccount:
         account.locked_until = None
         db.commit()
 
+    bind_account(db, account)
     return account
+
+
+def set_operator_login(db, operator_id, username, password, confirmation):
+    admin = require_admin(db)
+    username = username.strip()
+    if not username or len(username) > 50 or username.casefold() == "admin":
+        raise AuthError("شناسه‌ای غیر از admin و حداکثر ۵۰ کاراکتر وارد کنید.")
+    if password != confirmation:
+        raise AuthError("رمز عبور و تکرار آن یکسان نیستند.")
+    if len(password.strip()) < 8 or len(password.encode("utf-8")) > 72:
+        raise AuthError("رمز باید حداقل ۸ کاراکتر و حداکثر ۷۲ بایت باشد.")
+    if not db.get(OperatorItem, operator_id):
+        raise AuthError("کارشناس پیدا نشد.")
+    if db.query(AuthAccount).filter_by(username=username).first():
+        raise AuthError("نام کاربری قبلاً استفاده شده است.")
+    hashed = hash_password(password)
+    try:
+        login = db.get(OperatorLogin, operator_id)
+        if login is None:
+            login = OperatorLogin(operator_id=operator_id)
+            db.add(login)
+        login.username = username
+        login.password_hash = hashed
+        login.password_changed_at = datetime.now()
+        login.failed_attempts = 0
+        login.locked_until = None
+        add_audit_event(db, admin.username, "PASSWORD_CHANGE", "AUTH",
+                        "تنظیم دسترسی ورود کارشناس", entity_id=operator_id)
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise AuthError("شناسه تکراری است یا کارشناس موجود نیست.") from exc
+    except Exception:
+        db.rollback()
+        raise
 
 
 def change_shared_password(
@@ -78,16 +120,18 @@ def change_shared_password(
     new_password: str,
     confirm_password: str,
 ) -> None:
+    if db.info.get("actor") is not None:
+        require_admin(db)
     if not current_password:
         raise AuthError("رمز عبور فعلی را وارد کنید.")
-    if not new_password or len(new_password.strip()) < 4:
-        raise AuthError("رمز عبور جدید باید حداقل ۴ کاراکتر باشد.")
+    if not new_password or len(new_password.strip()) < 8 or len(new_password.encode("utf-8")) > 72:
+        raise AuthError("رمز باید حداقل ۸ کاراکتر و حداکثر ۷۲ بایت باشد.")
     if new_password != confirm_password:
         raise AuthError("رمز عبور جدید و تکرار آن یکسان نیستند.")
     if new_password == current_password:
         raise AuthError("رمز عبور جدید باید با رمز فعلی متفاوت باشد.")
 
-    account = db.query(AuthAccount).filter(AuthAccount.username == username).first()
+    account = db.query(AuthAccount).populate_existing().filter(AuthAccount.username == username).first()
     if not account or not verify_password(current_password, account.password_hash):
         raise AuthError("رمز عبور فعلی اشتباه است.")
 
@@ -100,6 +144,7 @@ def change_shared_password(
         action="PASSWORD_CHANGE",
         entity_type="AUTH",
         entity_id=account.id,
-        summary=f"رمز عبور حساب مشترک «{account.username}» تغییر یافت.",
+        summary=f"رمز عبور حساب مدیر «{account.username}» تغییر یافت.",
     )
     db.commit()
+    bind_account(db, account)

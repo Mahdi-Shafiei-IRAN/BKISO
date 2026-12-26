@@ -14,8 +14,17 @@ from database.models import (
     StorageTypeItem,
 )
 from services.audit_service import add_audit_event
+from services.access import check_session
 from services.master_data_service import ValidationError, ensure_no_confidential_address
 from utils import jalali
+
+
+def _sheets(db, *, lock=False):
+    actor = check_session(db, lock=lock)
+    query = db.query(BackupSheet)
+    if actor.operator_id is not None:
+        query = query.filter(BackupSheet.operator_id == actor.operator_id)
+    return query.with_for_update() if lock else query
 
 
 def find_sheet(
@@ -25,16 +34,19 @@ def find_sheet(
     storage_type_id: int,
     jalali_year: int,
     jalali_month: int,
+    operator_id: int,
+    *, lock=False,
 ) -> BackupSheet | None:
     """جست‌وجوی برگه ماهانه موجود برای بارگذاری خودکار تیک‌های قبلی."""
-    if not all((service_id, backup_type_id, storage_type_id, jalali_year, jalali_month)):
+    if not all((service_id, operator_id, backup_type_id, storage_type_id, jalali_year, jalali_month)):
         return None
     return (
-        db.query(BackupSheet)
+        _sheets(db, lock=lock)
         .populate_existing()
         .options(selectinload(BackupSheet.days))
         .filter(
             BackupSheet.service_id == int(service_id),
+            BackupSheet.operator_id == int(operator_id),
             BackupSheet.backup_type_id == int(backup_type_id),
             BackupSheet.storage_type_id == int(storage_type_id),
             BackupSheet.jalali_year == int(jalali_year),
@@ -46,7 +58,7 @@ def find_sheet(
 
 def get_sheet_by_id(db: Session, sheet_id: int) -> BackupSheet | None:
     return (
-        db.query(BackupSheet)
+        _sheets(db)
         .populate_existing()
         .options(selectinload(BackupSheet.days))
         .filter(BackupSheet.id == int(sheet_id))
@@ -65,7 +77,7 @@ def other_backups_in_month(
     if not service_id:
         return {}
     q = (
-        db.query(BackupSheet)
+        _sheets(db)
         .options(selectinload(BackupSheet.days))
         .filter(
             BackupSheet.service_id == int(service_id),
@@ -141,7 +153,7 @@ def save_monthly_sheet(
     """ثبت یا به‌روزرسانی اتمیک یک برگه ماهانه و روزهای تیک‌خورده آن.
 
     خروجی: (sheet, created_new) — در صورت وجود برگه قبلی برای همان ترکیب
-    (سرویس + نوع بکاپ + نوع بستر + سال + ماه)، همان برگه به‌روزرسانی می‌شود.
+    (کارشناس + سرویس + نوع بکاپ + نوع بستر + سال + ماه)، همان برگه به‌روزرسانی می‌شود.
     """
     clean_days = validate_sheet_payload(
         service_id=service_id,
@@ -156,6 +168,10 @@ def save_monthly_sheet(
     jy, jm = int(jalali_year), int(jalali_month)
     notes_clean = (notes or "").strip() or None
 
+    actor = check_session(db)
+    auth_account = actor.username
+    if actor.operator_id is not None and actor.operator_id != int(operator_id):
+        raise ValidationError("فقط ثبت یا ویرایش گزارش خودتان مجاز است.")
     service = db.get(BackupServiceItem, int(service_id))
     operator = db.get(OperatorItem, int(operator_id))
     btype = db.get(BackupTypeItem, int(backup_type_id))
@@ -171,7 +187,7 @@ def save_monthly_sheet(
         raise ValidationError("نوع بستر ذخیره‌سازی انتخاب‌شده در دیتابیس یافت نشد.")
 
     try:
-        sheet = find_sheet(db, service.id, btype.id, stype.id, jy, jm)
+        sheet = find_sheet(db, service.id, btype.id, stype.id, jy, jm, operator.id, lock=True)
         created_new = sheet is None
         now = datetime.now()
 
@@ -207,11 +223,6 @@ def save_monthly_sheet(
             prev_days = []
         else:
             prev_days = sheet.checked_day_numbers()
-            if sheet.operator_id != operator.id:
-                if not operator.is_active:
-                    raise ValidationError("کارشناس انتخاب‌شده غیرفعال است.")
-                sheet.operator_id = operator.id
-                sheet.operator_title_snapshot = operator.title
             sheet.notes = notes_clean
             sheet.updated_at = now
 
@@ -298,18 +309,24 @@ def delete_monthly_sheet(db: Session, sheet_id: int, auth_account: str = "admin"
 
 def delete_monthly_sheets(db: Session, sheet_ids, auth_account: str = "admin"):
     try:
-        for sheet_id in sorted(set(sheet_ids)):
-            _stage_sheet_delete(db, sheet_id, auth_account)
+        ids = sorted(set(sheet_ids))
+        if not ids:
+            return
+        actor = check_session(db)
+        sheets = (_sheets(db, lock=True).filter(BackupSheet.id.in_(ids))
+                  .order_by(BackupSheet.id).populate_existing().options(selectinload(BackupSheet.days)).all())
+        if len(sheets) != len(ids):
+            raise ValidationError("برگه‌ای در دسترس نیست. هیچ برگه‌ای حذف نشد.")
+        for sheet in sheets:
+            _stage_sheet_delete(db, sheet, actor.username)
         db.commit()
     except Exception:
         db.rollback()
         raise
 
 
-def _stage_sheet_delete(db, sheet_id, auth_account):
-    sheet = get_sheet_by_id(db, sheet_id)
-    if not sheet:
-        raise ValidationError("برگه گزارش مورد نظر یافت نشد.")
+def _stage_sheet_delete(db, sheet, auth_account):
+    sheet_id = sheet.id
     ym_fa = jalali.month_label(sheet.jalali_year, sheet.jalali_month, persian_digits=False)
     summary = (
         f"حذف برگه بکاپ «{sheet.service_title_snapshot}» ({sheet.backup_type_snapshot}) "
@@ -340,7 +357,7 @@ def available_years(db: Session) -> list[int]:
     """فهرست سال‌های موجود در دیتابیس به همراه بازه سال‌های استاندارد اطراف سال جاری."""
     cur = jalali.current_jalali_year()
     years = set(range(cur - 5, cur + 3))
-    for (y,) in db.query(BackupSheet.jalali_year).distinct().all():
+    for (y,) in _sheets(db).with_entities(BackupSheet.jalali_year).distinct().all():
         if y:
             years.add(int(y))
     return sorted(years, reverse=True)
@@ -361,7 +378,7 @@ def query_sheets(
     page_size: int = 50,
 ) -> dict:
     """جست‌وجو، فیلتر ترکیبی، مرتب‌سازی و صفحه‌بندی برگه‌های گزارش بکاپ."""
-    q = db.query(BackupSheet).populate_existing().options(selectinload(BackupSheet.days))
+    q = _sheets(db).populate_existing().options(selectinload(BackupSheet.days))
 
     if jalali_year is not None:
         q = q.filter(BackupSheet.jalali_year == int(jalali_year))

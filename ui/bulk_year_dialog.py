@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from services import backup_sheet_service as bss
 from services.master_data_service import ValidationError
+from services.access import AccessDenied
 from ui.theme import set_variant
 from ui.widgets import apply_responsive_window_bounds
 from utils import jalali
@@ -147,6 +148,7 @@ class BulkYearPatternDialog(QDialog):
                     self.storage_type_id,
                     self.jalali_year,
                     jm,
+                    self.operator_id,
                 )
                 if existing is not None and not self.chk_overwrite.isChecked():
                     skipped += 1
@@ -177,7 +179,7 @@ class BulkYearPatternDialog(QDialog):
                 msg += f"\n({skipped} ماه که از قبل سابقه داشت بدون تغییر رد شد.)"
             QMessageBox.information(self, "انجام شد", msg)
             self.accept()
-        except ValidationError as exc:
+        except (ValidationError, AccessDenied) as exc:
             QMessageBox.warning(self, "اعتبارسنجی", str(exc))
         finally:
             self.btn_apply.setEnabled(True)

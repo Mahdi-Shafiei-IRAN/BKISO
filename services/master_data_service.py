@@ -14,6 +14,7 @@ from database.models import (
     StorageTypeItem,
 )
 from services.audit_service import add_audit_event
+from services.access import principal, require_admin
 
 
 class ValidationError(Exception):
@@ -76,18 +77,23 @@ def _cfg(kind: str) -> dict:
 def list_items(db: Session, kind: str, active_only: bool = False):
     model = _cfg(kind)["model"]
     q = db.query(model).populate_existing()
+    owner = principal(db).operator_id
+    if kind == "OPERATOR" and owner is not None:
+        q = q.filter(OperatorItem.id == owner)
     if active_only:
         q = q.filter(model.is_active.is_(True))
     return q.order_by(model.sort_order.asc(), model.id.asc()).all()
 
 
 def usage_counts_map(db: Session, kind: str) -> dict[int, int]:
+    require_admin(db)
     fk_col = _cfg(kind)["fk_col"]
     rows = db.query(fk_col, func.count(BackupSheet.id)).group_by(fk_col).all()
     return {int(k): int(cnt) for k, cnt in rows if k is not None}
 
 
 def usage_count(db: Session, kind: str, item_id: int) -> int:
+    require_admin(db)
     fk_col = _cfg(kind)["fk_col"]
     return int(db.query(func.count(BackupSheet.id)).filter(fk_col == item_id).scalar() or 0)
 
@@ -102,6 +108,7 @@ def save_item(
     description: str | None = None,
     is_active: bool = True,
 ):
+    auth_account = require_admin(db).username
     cfg = _cfg(kind)
     model = cfg["model"]
     fa_name = cfg["fa_name"]
@@ -191,6 +198,7 @@ def save_item(
 
 
 def set_item_active(db: Session, kind: str, item_id: int, is_active: bool, auth_account: str = "admin", *, commit=True):
+    auth_account = require_admin(db).username
     cfg = _cfg(kind)
     model = cfg["model"]
     fa_name = cfg["fa_name"]
@@ -218,6 +226,7 @@ def set_item_active(db: Session, kind: str, item_id: int, is_active: bool, auth_
 
 def delete_item(db: Session, kind: str, item_id: int, auth_account: str = "admin", *, commit=True) -> None:
     """حذف فیزیکی فقط در صورت نداشتن وابستگی در گزارش‌های تاریخی."""
+    auth_account = require_admin(db).username
     cfg = _cfg(kind)
     model = cfg["model"]
     fa_name = cfg["fa_name"]
@@ -268,6 +277,7 @@ def apply_batch(db, kind, changes, auth_account):
 
 def move_item(db: Session, kind: str, item_id: int, delta: int) -> None:
     """جابه‌جایی ترتیب نمایش آیتم در لیست‌ها (▲ / ▼)."""
+    require_admin(db)
     items = list_items(db, kind, active_only=False)
     for idx, it in enumerate(items, start=1):
         it.sort_order = idx

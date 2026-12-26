@@ -1,4 +1,4 @@
-"""پنجره ورود به سامانه با حساب مشترک مدیر (هم‌سبک برنامه مرجع ITServiceLog)."""
+"""پنجره ورود به سامانه با حساب مدیر یا کارشناس (هم‌سبک برنامه مرجع ITServiceLog)."""
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QDialog,
@@ -41,7 +41,7 @@ class LoginWindow(QDialog):
         title.setAlignment(Qt.AlignCenter)
         layout.addWidget(title)
 
-        subtitle = QLabel("برای ورود، شناسه و رمز عبور حساب مشترک مدیر را وارد کنید")
+        subtitle = QLabel("با نام کاربری و رمز عبور مدیر یا کارشناس وارد شوید")
         subtitle.setObjectName("Muted")
         subtitle.setAlignment(Qt.AlignCenter)
         subtitle.setWordWrap(True)
@@ -50,7 +50,8 @@ class LoginWindow(QDialog):
         layout.addSpacing(6)
 
         self.txt_username = QLineEdit()
-        self.txt_username.setPlaceholderText("نام کاربری (حساب مشترک)")
+        self.txt_username.setPlaceholderText("نام کاربری")
+        self.txt_username.setMaxLength(50)
         self.txt_username.setMinimumHeight(38)
         self.txt_username.returnPressed.connect(lambda: self.txt_password.setFocus())
         layout.addWidget(self.txt_username)
@@ -85,6 +86,7 @@ class LoginWindow(QDialog):
                     QMessageBox.warning(self, "خطای ورود", str(exc))
                     return
                 db.expunge(account)
+                self.txt_password.clear()
                 self.authenticated_account = account
                 self.accept()
         finally:

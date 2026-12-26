@@ -5,10 +5,12 @@ import json
 from sqlalchemy.orm import Session
 
 from database.models import AuditEvent
+from services.access import require_admin
 from utils import jalali
 
 
 def purge_events(db, ids):
+    require_admin(db)
     return db.query(AuditEvent).filter(AuditEvent.id.in_(ids)).delete(synchronize_session=False)
 
 
@@ -56,6 +58,7 @@ def list_audit_events(
     entity_type: str | None = None,
     search: str = "",
 ) -> list[AuditEvent]:
+    require_admin(db)
     q = db.query(AuditEvent)
     if entity_type:
         q = q.filter(AuditEvent.entity_type == entity_type)

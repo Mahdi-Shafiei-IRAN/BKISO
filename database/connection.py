@@ -1,6 +1,6 @@
 """اتصال به دیتابیس، ساخت اسکیمای ایزوله bkiso و مقداردهی اولیه امن."""
 import bcrypt
-from sqlalchemy import create_engine, event, text
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.orm import sessionmaker
 
 from database import config
@@ -84,7 +84,7 @@ def _ensure_schema(target_engine=None):
 
 
 def _seed_defaults(db):
-    """مقداردهی اولیه حساب مشترک Admin و مقادیر پایه استاندارد در نصب تازه."""
+    """مقداردهی اولیه حساب مدیر و مقادیر پایه استاندارد در نصب تازه."""
     changed = False
 
     if not db.query(AuthAccount).first():
@@ -143,11 +143,55 @@ def _seed_defaults(db):
         db.commit()
 
 
+def migrate_sheet_ownership(eng):
+    """Upgrade the legacy key in one transaction without changing existing owners."""
+    old = "uq_bk_sheet_service_type_storage_ym"
+    schema = None if eng.dialect.name == "sqlite" else SCHEMA_NAME
+
+    def needs_upgrade(conn):
+        return any(c["name"] == old for c in inspect(conn).get_unique_constraints(
+            "bk_backup_sheets", schema=schema))
+
+    if not needs_upgrade(eng):
+        return
+    with eng.begin() as conn:
+        if eng.dialect.name == "postgresql":
+            conn.exec_driver_sql("SET LOCAL lock_timeout = '10s'")
+            conn.exec_driver_sql("LOCK TABLE bkiso.bk_backup_sheets IN ACCESS EXCLUSIVE MODE")
+        elif eng.dialect.name == "sqlite":
+            conn.exec_driver_sql("BEGIN IMMEDIATE")
+        if not needs_upgrade(conn):
+            return
+        if eng.dialect.name == "sqlite":
+            # Keep child rows while replacing SQLite's inline UNIQUE constraint.
+            from database.models import BackupSheet
+            from sqlalchemy.schema import CreateTable, CreateIndex
+            table = BackupSheet.__table__
+            ddl = str(CreateTable(table).compile(dialect=eng.dialect)).replace("bkiso.", "")
+            conn.exec_driver_sql(ddl.replace("CREATE TABLE bk_backup_sheets ",
+                                             "CREATE TABLE bk_sheets_new ", 1))
+            names = ", ".join(c.name for c in table.columns)
+            conn.exec_driver_sql(f"INSERT INTO bk_sheets_new ({names}) SELECT {names} FROM bk_backup_sheets")
+            conn.exec_driver_sql("CREATE TEMP TABLE saved_days AS SELECT * FROM bk_backup_sheet_days")
+            conn.exec_driver_sql("DROP TABLE bk_backup_sheets")
+            conn.exec_driver_sql("ALTER TABLE bk_sheets_new RENAME TO bk_backup_sheets")
+            conn.exec_driver_sql("INSERT OR IGNORE INTO bk_backup_sheet_days SELECT * FROM saved_days")
+            conn.exec_driver_sql("DROP TABLE saved_days")
+            for idx in table.indexes:
+                conn.exec_driver_sql(str(CreateIndex(idx).compile(dialect=eng.dialect)).replace("bkiso.", ""))
+        else:
+            conn.exec_driver_sql("ALTER TABLE bkiso.bk_backup_sheets ADD CONSTRAINT uq_bk_sheet_owner_ym "
+                                 "UNIQUE (service_id, operator_id, backup_type_id, storage_type_id, "
+                                 "jalali_year, jalali_month)")
+            conn.exec_driver_sql(f"ALTER TABLE bkiso.bk_backup_sheets DROP CONSTRAINT {old}")
+
+
 def init_db():
     """راه‌اندازی امن اسکیما، جداول و داده‌های پایه اولیه."""
     try:
         _ensure_schema(engine)
         Base.metadata.create_all(bind=engine)
+        migrate_sheet_ownership(engine)
         with SessionLocal() as db:
             _seed_defaults(db)
             end_read_transaction(db)

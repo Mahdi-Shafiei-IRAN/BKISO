@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
 )
 
 from database.connection import SessionLocal, end_read_transaction
+from services.access import bind_account, check_session, AccessDenied
 from ui.backup_logs_page import BackupLogsPage
 from ui.master_data_page import MasterDataPage
 from ui.theme import make_theme_toggle, set_variant
@@ -23,13 +24,15 @@ from ui.widgets import apply_responsive_window_bounds
 class MainWindow(QMainWindow):
     def __init__(self, auth_account):
         super().__init__()
-        self.auth_account = auth_account
-        self.auth_username = getattr(auth_account, "username", "admin")
         self.db_session = SessionLocal()
+        actor = bind_account(self.db_session, auth_account)
+        self.auth_username = actor.username
+        self.is_admin = actor.operator_id is None
+        role = "مدیر" if self.is_admin else "کارشناس"
         self.wants_logout = False
 
         self.setWindowTitle(
-            f"سامانه مدیریت گزارش‌های پشتیبان‌گیری (ISO 27001) — حساب مشترک: {self.auth_username}"
+            f"سامانه مدیریت گزارش‌های پشتیبان‌گیری (ISO 27001) — {role}: {self.auth_username}"
         )
         apply_responsive_window_bounds(
             self, preferred_w=1280, preferred_h=800, min_w=920, min_h=600, resize=False
@@ -39,8 +42,22 @@ class MainWindow(QMainWindow):
         self.updater = UpdateChecker(self)
         self.cleanup_timer = QTimer(self)
         self.cleanup_timer.timeout.connect(self._cleanup_history)
-        self.cleanup_timer.start(24 * 60 * 60 * 1000)
-        self.cleanup_timer.singleShot(1500, self._cleanup_history)
+        if self.is_admin:
+            self.cleanup_timer.start(24 * 60 * 60 * 1000)
+            self.cleanup_timer.singleShot(1500, self._cleanup_history)
+        self.session_timer = QTimer(self)
+        self.session_timer.timeout.connect(self._check_login)
+        self.session_timer.start(30000)
+
+    def _check_login(self):
+        try:
+            check_session(self.db_session)
+            end_read_transaction(self.db_session)
+        except AccessDenied:
+            self.logout()
+        except Exception:
+            self.db_session.rollback()
+            log.exception("Session check failed")
 
     def _cleanup_history(self):
         if self.isVisible():
@@ -83,11 +100,11 @@ class MainWindow(QMainWindow):
 
         # دو تب اصلی برنامه
         self.tab_logs = BackupLogsPage(self.db_session, self.auth_username)
-        self.tab_master = MasterDataPage(self.db_session, self.auth_username)
-        self.tab_master.data_changed.connect(self.tab_logs.load_data)
-
-        self.tabs.addTab(self.tab_logs, "ثبت گزارش‌ها و سوابق بکاپ")
-        self.tabs.addTab(self.tab_master, "پنل مدیریت (مقادیر پایه)")
+        self.tabs.addTab(self.tab_logs, "ثبت گزارش‌ها و سوابق بکاپ" if self.is_admin else "ثبت و مدیریت گزارش‌های من")
+        if self.is_admin:
+            self.tab_master = MasterDataPage(self.db_session, self.auth_username)
+            self.tab_master.data_changed.connect(self.tab_logs.load_data)
+            self.tabs.addTab(self.tab_master, "پنل مدیریت")
 
         layout.addWidget(self.tabs)
 
@@ -101,6 +118,7 @@ class MainWindow(QMainWindow):
         self.close()
 
     def closeEvent(self, event):
+        self.session_timer.stop()
         self.cleanup_timer.stop()
         try:
             self.db_session.close()

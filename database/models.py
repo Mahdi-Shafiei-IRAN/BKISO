@@ -32,7 +32,7 @@ Base = declarative_base(metadata=metadata_obj)
 
 
 class AuthAccount(Base):
-    """تنها حساب مشترک ورود به سامانه با سطح دسترسی مدیر و هش امن bcrypt."""
+    """حساب مدیر ورود به سامانه با سطح دسترسی مدیر و هش امن bcrypt."""
 
     __tablename__ = "bk_auth_accounts"
 
@@ -86,6 +86,18 @@ class OperatorItem(Base):
     updated_at = Column(DateTime, nullable=False, default=datetime.now, onupdate=datetime.now)
 
 
+class OperatorLogin(Base):
+    """Keep operator credentials out of the admin table read by legacy clients."""
+    __tablename__ = "bk_operator_logins"
+    operator_id = Column(Integer, ForeignKey(f"{SCHEMA_NAME}.bk_operators.id", ondelete="CASCADE"),
+                         primary_key=True)
+    username = Column(String(50), unique=True, nullable=False)
+    password_hash = Column(String(128), nullable=False)
+    failed_attempts = Column(Integer, nullable=False, default=0)
+    locked_until = Column(DateTime)
+    password_changed_at = Column(DateTime, nullable=False, default=datetime.now)
+
+
 class BackupTypeItem(Base):
     """انواع بکاپ قابل توسعه توسط مدیر (مانند Full، Incremental، Differential)."""
 
@@ -127,11 +139,12 @@ class BackupSheet(Base):
     __table_args__ = (
         UniqueConstraint(
             "service_id",
+            "operator_id",
             "backup_type_id",
             "storage_type_id",
             "jalali_year",
             "jalali_month",
-            name="uq_bk_sheet_service_type_storage_ym",
+            name="uq_bk_sheet_owner_ym",
         ),
         CheckConstraint("jalali_year >= 1380 AND jalali_year <= 1460", name="ck_bk_sheet_year"),
         CheckConstraint("jalali_month >= 1 AND jalali_month <= 12", name="ck_bk_sheet_month"),

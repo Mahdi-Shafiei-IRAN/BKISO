@@ -1,0 +1,90 @@
+"""پنجره اصلی سامانه مدیریت گزارش‌های پشتیبان‌گیری (با دو تب اصلی و قابلیت ادغام در شل جامع)."""
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QHBoxLayout,
+    QMainWindow,
+    QPushButton,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from database.connection import SessionLocal, end_read_transaction
+from ui.backup_logs_page import BackupLogsPage
+from ui.master_data_page import MasterDataPage
+from ui.theme import make_theme_toggle, set_variant
+from ui.updater import UpdateChecker
+from ui.widgets import apply_responsive_window_bounds
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, auth_account):
+        super().__init__()
+        self.auth_account = auth_account
+        self.auth_username = getattr(auth_account, "username", "admin")
+        self.db_session = SessionLocal()
+        self.wants_logout = False
+
+        self.setWindowTitle(
+            f"سامانه مدیریت گزارش‌های پشتیبان‌گیری (ISO 27001) — حساب مشترک: {self.auth_username}"
+        )
+        apply_responsive_window_bounds(
+            self, preferred_w=1280, preferred_h=800, min_w=920, min_h=600, resize=False
+        )
+        self._setup_ui()
+        end_read_transaction(self.db_session)
+        self.updater = UpdateChecker(self)
+
+    def _setup_ui(self):
+        central = QWidget()
+        self.setCentralWidget(central)
+        layout = QVBoxLayout(central)
+        layout.setContentsMargins(0, 0, 0, 0)
+
+        self.tabs = QTabWidget()
+        self.tabs.tabBar().setUsesScrollButtons(True)
+        self.tabs.tabBar().setElideMode(Qt.ElideNone)
+        self.tabs.currentChanged.connect(self._on_tab_changed)
+
+        # گوشه چپ تب‌ها: دکمه تغییر تم + خروج از حساب (دقیقاً مشابه ITServiceLog)
+        corner = QWidget()
+        corner_layout = QHBoxLayout(corner)
+        corner_layout.setContentsMargins(6, 4, 6, 4)
+        corner_layout.setSpacing(8)
+
+        self.btn_theme = make_theme_toggle()
+        corner_layout.addWidget(self.btn_theme)
+
+        btn_logout = QPushButton("خروج از حساب")
+        set_variant(btn_logout, "danger")
+        btn_logout.setCursor(Qt.PointingHandCursor)
+        btn_logout.clicked.connect(self.logout)
+        corner_layout.addWidget(btn_logout)
+
+        self.tabs.setCornerWidget(corner, Qt.TopLeftCorner)
+
+        # دو تب اصلی برنامه
+        self.tab_logs = BackupLogsPage(self.db_session, self.auth_username)
+        self.tab_master = MasterDataPage(self.db_session, self.auth_username)
+        self.tab_master.data_changed.connect(self.tab_logs.load_data)
+
+        self.tabs.addTab(self.tab_logs, "ثبت گزارش‌ها و سوابق بکاپ")
+        self.tabs.addTab(self.tab_master, "پنل مدیریت (مقادیر پایه)")
+
+        layout.addWidget(self.tabs)
+
+    def _on_tab_changed(self, index: int):
+        w = self.tabs.widget(index)
+        if w is not None and hasattr(w, "load_data"):
+            w.load_data()
+
+    def logout(self):
+        self.wants_logout = True
+        self.close()
+
+    def closeEvent(self, event):
+        try:
+            self.db_session.close()
+        except Exception:
+            pass
+        super().closeEvent(event)

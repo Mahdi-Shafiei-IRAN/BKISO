@@ -1,0 +1,5 @@
+{
+  "_توضیح": "این فایل را به config.json تغییر نام دهید تا اتصال به سرور فعال شود. اطلاعات برنامه در اسکیمای مستقل bkiso نگهداری می‌شود و هیچ تداخلی با سایر جداول ندارد.",
+  "_db_url_نمونه_PostgreSQL": "postgresql+psycopg2://itapp:PASSWORD@SRV-DB:5432/itservicelog",
+  "db_url": "postgresql+psycopg2://itapp:PASSWORD@SRV-DB:5432/itservicelog"
+}

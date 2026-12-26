@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.pyc
+
+# Build artifacts
+build/
+dist/
+release/
+
+# Local build tools / environments
+/buildvenv/
+/innosetup/
+/.venv/
+.pytest_cache/
+
+# Logs
+logs/
+*.log
+
+# Deployment config with server credentials (never commit)
+/deploy.json
+/config.json

@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from sqlalchemy.exc import IntegrityError
 from database.models import AuthAccount, OperatorLogin, OperatorItem
-from services.access import bind_account, require_admin
+from services.access import AccessDenied, bind_account, check_session, require_admin
 from services.audit_service import add_audit_event
 
 MAX_FAILED_ATTEMPTS = 5
@@ -78,15 +78,47 @@ def authenticate(db: Session, username: str, password: str) -> AuthAccount | Ope
     return account
 
 
+def _validate_operator_password(password, confirmation):
+    if password != confirmation:
+        raise AuthError("رمز عبور و تکرار آن یکسان نیستند.")
+    if not password or len(password.strip()) < 3 or len(password.encode("utf-8")) > 72:
+        raise AuthError("رمز باید حداقل ۳ کاراکتر و حداکثر ۷۲ بایت باشد.")
+
+
+def change_my_password(db, current_password, new_password, confirmation):
+    _validate_operator_password(new_password, confirmation)
+    if current_password == new_password:
+        raise AuthError("رمز جدید باید با رمز فعلی متفاوت باشد.")
+    try:
+        actor = check_session(db)
+        if actor.operator_id is None:
+            raise AccessDenied("برای تغییر رمز مدیر از پنل مدیریت استفاده کنید.")
+        login = (db.query(OperatorLogin).populate_existing().filter_by(
+            operator_id=actor.operator_id, password_changed_at=actor.revision,
+            username=actor.username).with_for_update().one_or_none())
+        if login is None:
+            raise AccessDenied("دسترسی حساب تغییر کرده است. دوباره وارد شوید.")
+        if not verify_password(current_password, login.password_hash):
+            raise AuthError("رمز عبور فعلی اشتباه است.")
+        login.password_hash = hash_password(new_password)
+        login.password_changed_at = datetime.now()
+        login.failed_attempts = 0
+        login.locked_until = None
+        add_audit_event(db, actor.username, "PASSWORD_CHANGE", "AUTH",
+                        "کارشناس رمز عبور خود را تغییر داد.", entity_id=actor.operator_id)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    bind_account(db, login)
+
+
 def set_operator_login(db, operator_id, username, password, confirmation):
     admin = require_admin(db)
     username = username.strip()
     if not username or len(username) > 50 or username.casefold() == "admin":
         raise AuthError("شناسه‌ای غیر از admin و حداکثر ۵۰ کاراکتر وارد کنید.")
-    if password != confirmation:
-        raise AuthError("رمز عبور و تکرار آن یکسان نیستند.")
-    if len(password.strip()) < 8 or len(password.encode("utf-8")) > 72:
-        raise AuthError("رمز باید حداقل ۸ کاراکتر و حداکثر ۷۲ بایت باشد.")
+    _validate_operator_password(password, confirmation)
     if not db.get(OperatorItem, operator_id):
         raise AuthError("کارشناس پیدا نشد.")
     if db.query(AuthAccount).filter_by(username=username).first():

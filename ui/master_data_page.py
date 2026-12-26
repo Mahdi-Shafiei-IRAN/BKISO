@@ -235,7 +235,7 @@ class MasterEntityEditor(QWidget):
         password, confirmation = QLineEdit(), QLineEdit()
         for field in (password, confirmation):
             field.setEchoMode(QLineEdit.Password)
-        password.setPlaceholderText("حداقل ۸ کاراکتر")
+        password.setPlaceholderText("حداقل ۳ کاراکتر")
         form.addRow("نام کاربری", username)
         form.addRow("رمز جدید", password)
         form.addRow("تکرار رمز", confirmation)

@@ -4,6 +4,10 @@ from services.audit_service import purge_expired
 from ui.async_worker import FunctionWorker
 from utils.logger import log
 from PySide6.QtWidgets import (
+    QDialog,
+    QFormLayout,
+    QLineEdit,
+    QMessageBox,
     QHBoxLayout,
     QMainWindow,
     QPushButton,
@@ -14,6 +18,7 @@ from PySide6.QtWidgets import (
 
 from database.connection import SessionLocal, end_read_transaction
 from services.access import bind_account, check_session, AccessDenied
+from services.auth_service import AuthError, change_my_password
 from ui.backup_logs_page import BackupLogsPage
 from ui.master_data_page import MasterDataPage
 from ui.theme import make_theme_toggle, set_variant
@@ -90,6 +95,11 @@ class MainWindow(QMainWindow):
         self.btn_theme = make_theme_toggle()
         corner_layout.addWidget(self.btn_theme)
 
+        if not self.is_admin:
+            self.btn_password = QPushButton("تغییر رمز من")
+            self.btn_password.clicked.connect(self._change_password)
+            corner_layout.addWidget(self.btn_password)
+
         btn_logout = QPushButton("خروج از حساب")
         set_variant(btn_logout, "danger")
         btn_logout.setCursor(Qt.PointingHandCursor)
@@ -107,6 +117,46 @@ class MainWindow(QMainWindow):
             self.tabs.addTab(self.tab_master, "پنل مدیریت")
 
         layout.addWidget(self.tabs)
+
+    def _change_password(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle(f"تغییر رمز عبور — {self.auth_username}")
+        dialog.setMinimumWidth(390)
+        form = QFormLayout(dialog)
+        current, new, confirm = QLineEdit(), QLineEdit(), QLineEdit()
+        for field in (current, new, confirm):
+            field.setEchoMode(QLineEdit.Password)
+        new.setPlaceholderText("حداقل ۳ کاراکتر")
+        form.addRow("رمز فعلی", current)
+        form.addRow("رمز جدید", new)
+        form.addRow("تکرار رمز جدید", confirm)
+        cancel, save = QPushButton("انصراف"), QPushButton("ذخیره رمز")
+        cancel.clicked.connect(dialog.reject)
+        save.setDefault(True)
+        form.addRow(cancel, save)
+
+        def submit():
+            try:
+                change_my_password(self.db_session, current.text(), new.text(), confirm.text())
+            except AuthError as exc:
+                QMessageBox.warning(dialog, "تغییر رمز", str(exc))
+                return
+            except AccessDenied:
+                dialog.reject()
+                self.logout()
+                return
+            except Exception:
+                QMessageBox.warning(dialog, "خطا", "ذخیره رمز ممکن نشد. دوباره تلاش کنید.")
+                return
+            dialog.accept()
+
+        save.clicked.connect(submit)
+        result = dialog.exec()
+        for field in (current, new, confirm):
+            field.clear()
+        dialog.deleteLater()
+        if result == QDialog.Accepted:
+            QMessageBox.information(self, "تغییر رمز", "رمز عبور شما تغییر کرد.")
 
     def _on_tab_changed(self, index: int):
         w = self.tabs.widget(index)

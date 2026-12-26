@@ -152,3 +152,43 @@ def test_yearly_overwrite_is_scoped_to_operator(db, qapp, dialogs):
         assert sheets.get_sheet_by_id(db, original.id).checked_day_numbers() == [9]
         assert all(r.operator_id == first for r in sheets.query_sheets(user)["all_filtered"])
         dialog.close()
+
+
+def test_self_password_dialog_and_session_isolation(db, qapp, dialogs):
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QLineEdit, QPushButton
+    from services.access import check_session
+
+    first, second = master.list_items(db, "OPERATOR")[:2]
+    auth.set_operator_login(db, first.id, "first", "initialpass", "initialpass")
+    auth.set_operator_login(db, second.id, "second", "456", "456")
+    with pytest.raises(auth.AuthError):
+        auth.change_shared_password(db, "admin", "admin", "123", "123")
+    with pytest.raises(AccessDenied):
+        auth.change_my_password(db, "admin", "123", "123")
+    with SessionLocal() as old:
+        account = auth.authenticate(old, "first", "initialpass")
+        win = MainWindow(account)
+        for args in [("wrong", "123", "123"), ("initialpass", "12", "12"),
+                     ("initialpass", "123", "124"), ("initialpass", "initialpass", "initialpass")]:
+            with pytest.raises(auth.AuthError):
+                auth.change_my_password(win.db_session, *args)
+
+        def fill():
+            dlg = qapp.activeModalWidget()
+            fields = dlg.findChildren(QLineEdit)
+            for field, value in zip(fields, ["initialpass", "123", "123"]):
+                field.setText(value)
+            next(b for b in dlg.findChildren(QPushButton) if b.text() == "ذخیره رمز").click()
+            dlg.close()
+
+        QTimer.singleShot(0, fill)
+        win.btn_password.click()
+        assert check_session(win.db_session).operator_id == first.id
+        with pytest.raises(AccessDenied):
+            check_session(old)
+        with pytest.raises(auth.AuthError):
+            auth.authenticate(old, "first", "initialpass")
+        assert auth.authenticate(old, "first", "123").operator_id == first.id
+        assert auth.authenticate(old, "second", "456").operator_id == second.id
+        win.close()

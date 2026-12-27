@@ -22,8 +22,8 @@ from utils import jalali
 def _sheets(db, *, lock=False):
     actor = check_session(db, lock=lock)
     query = db.query(BackupSheet)
-    if actor.operator_id is not None:
-        query = query.filter(BackupSheet.operator_id == actor.operator_id)
+    if actor.scope is not None:
+        query = query.filter(BackupSheet.operator_id == actor.scope)
     return query.with_for_update() if lock else query
 
 
@@ -170,7 +170,7 @@ def save_monthly_sheet(
 
     actor = check_session(db)
     auth_account = actor.username
-    if actor.operator_id is not None and actor.operator_id != int(operator_id):
+    if actor.scope is not None and actor.scope != int(operator_id):
         raise ValidationError("فقط ثبت یا ویرایش گزارش خودتان مجاز است.")
     service = db.get(BackupServiceItem, int(service_id))
     operator = db.get(OperatorItem, int(operator_id))
@@ -341,6 +341,8 @@ def _stage_sheet_delete(db, sheet, auth_account):
         "month": sheet.jalali_month,
         "days": sheet.checked_day_numbers(),
     }
+    from database.models import ReviewState
+    db.query(ReviewState).filter_by(key=f"B:{sheet.id}").delete(synchronize_session=False)
     db.delete(sheet)
     add_audit_event(
         db,

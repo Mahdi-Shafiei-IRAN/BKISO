@@ -98,6 +98,36 @@ class OperatorLogin(Base):
     password_changed_at = Column(DateTime, nullable=False, default=datetime.now)
 
 
+class ManagerGrant(Base):
+    __tablename__ = "bk_manager_grants"
+    operator_id = Column(Integer, ForeignKey(f"{SCHEMA_NAME}.bk_operator_logins.operator_id",
+                         ondelete="CASCADE"), primary_key=True)
+
+
+class ReviewState(Base):
+    __tablename__ = "bk_supervisor_reviews"
+    key = Column(String(80), primary_key=True)
+    version = Column(String(80), nullable=False)
+    approvals = Column(Text, nullable=False)
+
+
+class ChecklistGrant(Base):
+    __tablename__ = "bk_checklist_grants"
+    operator_id = Column(Integer, ForeignKey(f"{SCHEMA_NAME}.bk_operators.id", ondelete="CASCADE"),
+                         primary_key=True)
+
+
+class ChecklistForm(Base):
+    __tablename__ = "bk_checklist_forms"
+    # One form per owner and period. Month zero denotes the annual assessment.
+    key = Column(String(64), primary_key=True)
+    operator_id = Column(Integer, ForeignKey(f"{SCHEMA_NAME}.bk_operators.id", ondelete="RESTRICT"),
+                         index=True)
+    payload = Column(Text, nullable=False)
+    revision = Column(Integer, nullable=False)
+    __mapper_args__ = {"version_id_col": revision}
+
+
 class BackupTypeItem(Base):
     """انواع بکاپ قابل توسعه توسط مدیر (مانند Full، Incremental، Differential)."""
 

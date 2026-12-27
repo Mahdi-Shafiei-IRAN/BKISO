@@ -153,7 +153,8 @@ def change_shared_password(
     confirm_password: str,
 ) -> None:
     if db.info.get("actor") is not None:
-        require_admin(db)
+        if require_admin(db).operator_id is not None:
+            return change_my_password(db, current_password, new_password, confirm_password)
     if not current_password:
         raise AuthError("رمز عبور فعلی را وارد کنید.")
     if not new_password or len(new_password.strip()) < 8 or len(new_password.encode("utf-8")) > 72:

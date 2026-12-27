@@ -23,7 +23,9 @@ from sqlalchemy.orm import Session
 
 from database.connection import end_read_transaction
 from database.models import OperatorLogin
-from services.access import require_admin
+from services.access import require_admin, principal, toggle_manager
+from database.models import ManagerGrant
+from services import checklist_service
 from services import audit_service, auth_service, master_data_service as mds
 from services.auth_service import AuthError
 from services.master_data_service import ValidationError
@@ -195,10 +197,21 @@ class MasterEntityEditor(QWidget):
         selection_bar.addWidget(self.table.selection_control())
         selection_bar.addStretch()
         if self.kind == "OPERATOR":
-            self.btn_login = QPushButton("تعیین نام کاربری و رمز عبور")
+            self.btn_login = QPushButton("حساب و رمز عبور")
             self.btn_login.setEnabled(False)
             self.btn_login.clicked.connect(self._edit_login)
             selection_bar.addWidget(self.btn_login)
+            if principal(self.db).operator_id is None:
+                role = QPushButton("اعطا / لغو مدیریت")
+                role.clicked.connect(self._role)
+                selection_bar.addWidget(role)
+            self.btn_grant = QPushButton("اعطای اتاق سرور")
+            self.btn_revoke = QPushButton("لغو اتاق سرور")
+            self.btn_grant.clicked.connect(lambda: self._set_checklist_access(True))
+            self.btn_revoke.clicked.connect(lambda: self._set_checklist_access(False))
+            set_variant(self.btn_revoke, "danger")
+            selection_bar.addWidget(self.btn_grant)
+            selection_bar.addWidget(self.btn_revoke)
         layout.addLayout(selection_bar)
         self.table.setAlternatingRowColors(True)
         self.table.verticalHeader().setVisible(False)
@@ -213,6 +226,41 @@ class MasterEntityEditor(QWidget):
 
         self.table.itemSelectionChanged.connect(self._on_row_selected)
         layout.addWidget(self.table, 1)
+
+    def _role(self):
+        rows = self.table.selectionModel().selectedRows()
+        if len(rows) != 1:
+            QMessageBox.information(self, "مدیریت", "فقط یک کارشناس را انتخاب کنید.")
+            return
+        item = self.items[rows[0].row()]
+        active = item.id in self.managers
+        verb = "لغو" if active else "فعال"
+        if QMessageBox.question(self, "مدیریت", f"دسترسی کامل مدیریت و تأیید گزارش برای {item.title} {verb} شود؟",
+                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        try:
+            toggle_manager(self.db, item.id, active)
+        except (ValueError, PermissionError) as exc:
+            QMessageBox.warning(self, "مدیریت", str(exc))
+        self.load_data()
+
+    def _set_checklist_access(self, enable):
+        ids = [self.items[i.row()].id for i in self.table.selectionModel().selectedRows()]
+        if not ids:
+            QMessageBox.information(self, "دسترسی", "یک یا چند کارشناس را تیک بزنید.")
+            return
+        verb = "فعال" if enable else "لغو"
+        if QMessageBox.question(self, "چک‌لیست اتاق سرور",
+                                f"دسترسی {len(ids)} کارشناس انتخاب‌شده {verb} شود؟",
+                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        try:
+            checklist_service.set_access(self.db, ids, enable)
+            self.load_data()
+        except Exception:
+            self.db.rollback()
+            log.exception("Checklist grant failed")
+            QMessageBox.warning(self, "خطا", "وضعیت دسترسی را دوباره بررسی کنید.")
 
     def _edit_login(self):
         require_admin(self.db)
@@ -276,6 +324,8 @@ class MasterEntityEditor(QWidget):
         if self.kind == "OPERATOR":
             self.btn_login.setEnabled(selected_id is not None)
             logins = dict(self.db.query(OperatorLogin.operator_id, OperatorLogin.username).all())
+            self.managers = {r[0] for r in self.db.query(ManagerGrant.operator_id)}
+            grants = checklist_service.grants(self.db) | self.managers
         end_read_transaction(self.db)
 
         def _fill():
@@ -296,7 +346,12 @@ class MasterEntityEditor(QWidget):
                 title = item.title
                 if self.kind == "OPERATOR":
                     title += "   |   " + logins.get(item.id, "بدون حساب ورود")
-                self.table.setItem(row, col, QTableWidgetItem(title))
+                    if item.id in self.managers:
+                        title += " (مدیر)"
+                    title += "   |   اتاق سرور: " + ("مجاز" if item.id in grants else "بدون دسترسی")
+                title_cell = QTableWidgetItem(title)
+                title_cell.setToolTip(title)
+                self.table.setItem(row, col, title_cell)
                 col += 1
 
                 if self._cfg["has_desc"]:
@@ -585,6 +640,7 @@ class AuditAndSecuritySubPage(QWidget):
             ("برگه‌های گزارش بکاپ", "BACKUP_SHEET"),
             ("سرویس‌های بکاپ", "SERVICE"),
             ("کارشناسان", "OPERATOR"),
+            ("چک‌لیست اتاق سرور", "CHECKLIST"),
             ("انواع بکاپ", "BACKUP_TYPE"),
             ("انواع بستر ذخیره‌سازی", "STORAGE_TYPE"),
             ("احراز هویت و امنیت", "AUTH"),
@@ -687,6 +743,7 @@ class AuditAndSecuritySubPage(QWidget):
             "BACKUP_SHEET": "گزارش بکاپ",
             "SERVICE": "سرویس بکاپ",
             "OPERATOR": "کارشناس",
+            "CHECKLIST": "چک‌لیست اتاق سرور",
             "BACKUP_TYPE": "نوع بکاپ",
             "STORAGE_TYPE": "بستر ذخیره‌سازی",
             "AUTH": "امنیت حساب",

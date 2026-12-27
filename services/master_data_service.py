@@ -9,12 +9,13 @@ from sqlalchemy.orm import Session
 from database.models import (
     BackupServiceItem,
     BackupSheet,
+    ChecklistForm,
     BackupTypeItem,
     OperatorItem,
     StorageTypeItem,
 )
 from services.audit_service import add_audit_event
-from services.access import principal, require_admin
+from services.access import check_session, require_admin
 
 
 class ValidationError(Exception):
@@ -77,7 +78,7 @@ def _cfg(kind: str) -> dict:
 def list_items(db: Session, kind: str, active_only: bool = False):
     model = _cfg(kind)["model"]
     q = db.query(model).populate_existing()
-    owner = principal(db).operator_id
+    owner = check_session(db).scope
     if kind == "OPERATOR" and owner is not None:
         q = q.filter(OperatorItem.id == owner)
     if active_only:
@@ -89,13 +90,21 @@ def usage_counts_map(db: Session, kind: str) -> dict[int, int]:
     require_admin(db)
     fk_col = _cfg(kind)["fk_col"]
     rows = db.query(fk_col, func.count(BackupSheet.id)).group_by(fk_col).all()
-    return {int(k): int(cnt) for k, cnt in rows if k is not None}
+    counts = {int(k): int(cnt) for k, cnt in rows if k is not None}
+    if kind == "OPERATOR":
+        for owner, count in db.query(ChecklistForm.operator_id, func.count()).group_by(ChecklistForm.operator_id):
+            if owner is not None:
+                counts[owner] = counts.get(owner, 0) + count
+    return counts
 
 
 def usage_count(db: Session, kind: str, item_id: int) -> int:
     require_admin(db)
     fk_col = _cfg(kind)["fk_col"]
-    return int(db.query(func.count(BackupSheet.id)).filter(fk_col == item_id).scalar() or 0)
+    count = db.query(func.count(BackupSheet.id)).filter(fk_col == item_id).scalar() or 0
+    if kind == "OPERATOR":
+        count += db.query(ChecklistForm).filter_by(operator_id=item_id).count()
+    return count
 
 
 def save_item(

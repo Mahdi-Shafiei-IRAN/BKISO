@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 
 from database.connection import end_read_transaction
 from services import backup_sheet_service as bss
+from services.review_service import backup_status
 from services.access import principal
 from services import master_data_service as mds
 from services import report_service
@@ -51,7 +52,7 @@ class BackupLogsPage(QWidget):
         self.db = db_session
         actor = principal(self.db)
         self.auth_username = actor.username
-        self.owner_id = actor.operator_id
+        self.owner_id = actor.scope
         self._syncing_form = False
         self._all_filtered = []
         self._setup_ui()
@@ -339,7 +340,7 @@ class BackupLogsPage(QWidget):
 
         # جدول سوابق
         self.table = RtlTableWidget()
-        self.table.setColumnCount(8)
+        self.table.setColumnCount(9)
         self.table.setHorizontalHeaderLabels(
             [
                 "ردیف",
@@ -349,7 +350,7 @@ class BackupLogsPage(QWidget):
                 "نوع بستر",
                 "کارشناس",
                 "تعداد روز",
-                "روزهای بکاپ‌گیری در ماه",
+                "روزهای بکاپ‌گیری در ماه", "تأیید ناظر",
             ]
         )
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -365,6 +366,7 @@ class BackupLogsPage(QWidget):
             hdr.setSectionResizeMode(col, QHeaderView.ResizeToContents)
         hdr.setSectionResizeMode(2, QHeaderView.Stretch)
         hdr.setSectionResizeMode(7, QHeaderView.Stretch)
+        hdr.setSectionResizeMode(8, QHeaderView.ResizeToContents)
         h_layout.addWidget(self.table, 1)
 
         bar = QHBoxLayout()
@@ -660,6 +662,8 @@ class BackupLogsPage(QWidget):
         end_read_transaction(self.db)
 
         self._all_filtered = res["all_filtered"]
+        statuses = backup_status(self.db, self._all_filtered)
+        end_read_transaction(self.db)
 
         self.kpi_labels["sheets"].setText(jalali.to_persian_digits(res["total_sheets"]))
         self.kpi_labels["days"].setText(jalali.to_persian_digits(res["total_backup_days"]))
@@ -690,6 +694,7 @@ class BackupLogsPage(QWidget):
                     (sh.operator_title_snapshot, Qt.AlignCenter),
                     (jalali.to_persian_digits(len(days)), Qt.AlignCenter),
                     (days_preview or "—", Qt.AlignRight | Qt.AlignVCenter),
+                    (statuses.get(sh.id, "در انتظار"), Qt.AlignCenter),
                 ]
                 for col, (txt, align) in enumerate(cells):
                     item = QTableWidgetItem(txt)
@@ -811,9 +816,11 @@ class BackupLogsPage(QWidget):
         chosen = [self._all_filtered[i.row()] for i in self.table.selectionModel().selectedRows()]
         if chosen:
             filter_summary += " | برگه‌های انتخاب‌شده"
+        statuses = backup_status(self.db, chosen or self._all_filtered)
+        end_read_transaction(self.db)
         return report_service.build_periodic_audit_report(
             chosen or self._all_filtered,
-            period_label=period_label,
+            approvals=statuses, period_label=period_label,
             filter_summary=filter_summary,
             generated_by_account=self.auth_username,
         )

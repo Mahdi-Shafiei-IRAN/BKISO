@@ -93,7 +93,7 @@ class PeriodicReportDialog(QDialog):
         # پیش‌نمایش جدولی ماتریس ۳۱ روزه
         headers = ["سال و ماه", "سرویس بکاپ", "نوع بکاپ", "بستر", "کارشناس"] + [
             jalali.to_persian_digits(d) for d in range(1, 32)
-        ] + ["جمع"]
+        ] + ["جمع", "تأیید ناظر"]
 
         self.table = RtlTableWidget()
         self.table.setColumnCount(len(headers))
@@ -108,7 +108,7 @@ class PeriodicReportDialog(QDialog):
         hdr.setMinimumSectionSize(26)
         hdr.setSectionResizeMode(0, QHeaderView.ResizeToContents)
         hdr.setSectionResizeMode(1, QHeaderView.Stretch)
-        for c in (2, 3, 4, len(headers) - 1):
+        for c in (2, 3, 4, 36, len(headers) - 1):
             hdr.setSectionResizeMode(c, QHeaderView.ResizeToContents)
         for d_col in range(5, 36):
             hdr.setSectionResizeMode(d_col, QHeaderView.Fixed)
@@ -156,6 +156,7 @@ class PeriodicReportDialog(QDialog):
                 it_sum = QTableWidgetItem(jalali.to_persian_digits(row.total_days))
                 it_sum.setTextAlignment(Qt.AlignCenter)
                 self.table.setItem(r_idx, 36, it_sum)
+                self.table.setItem(r_idx, 37, QTableWidgetItem(row.approval))
 
         fast_populate_table(self.table, _fill)
         layout.addWidget(self.table, 1)

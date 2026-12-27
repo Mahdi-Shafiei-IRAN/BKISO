@@ -1,6 +1,8 @@
 """پنجره اصلی سامانه مدیریت گزارش‌های پشتیبان‌گیری (با دو تب اصلی و قابلیت ادغام در شل جامع)."""
 from PySide6.QtCore import Qt, QTimer
 from services.audit_service import purge_expired
+from services import checklist_service
+from ui.checklist_page import ChecklistPage
 from ui.async_worker import FunctionWorker
 from utils.logger import log
 from PySide6.QtWidgets import (
@@ -32,7 +34,7 @@ class MainWindow(QMainWindow):
         self.db_session = SessionLocal()
         actor = bind_account(self.db_session, auth_account)
         self.auth_username = actor.username
-        self.is_admin = actor.operator_id is None
+        self.is_admin = actor.is_admin
         role = "مدیر" if self.is_admin else "کارشناس"
         self.wants_logout = False
 
@@ -56,12 +58,19 @@ class MainWindow(QMainWindow):
 
     def _check_login(self):
         try:
-            check_session(self.db_session)
+            if self.is_admin:
+                check_session(self.db_session)
+            else:
+                self._sync_checklist()
             end_read_transaction(self.db_session)
         except AccessDenied:
-            self.logout()
+            self._session_expired = True
+            self.wants_logout = True
+            self.close()
         except Exception:
             self.db_session.rollback()
+            if not self.is_admin:
+                self._hide_checklist()
             log.exception("Session check failed")
 
     def _cleanup_history(self):
@@ -114,9 +123,31 @@ class MainWindow(QMainWindow):
         if self.is_admin:
             self.tab_master = MasterDataPage(self.db_session, self.auth_username)
             self.tab_master.data_changed.connect(self.tab_logs.load_data)
+            from ui.review_page import ReviewPage
+            self.tab_review = ReviewPage(self.db_session)
+            self.tabs.addTab(self.tab_review, "صف تأیید")
             self.tabs.addTab(self.tab_master, "پنل مدیریت")
 
+        self.tab_checklist = None
+        self._sync_checklist()
         layout.addWidget(self.tabs)
+
+    def _sync_checklist(self):
+        if not checklist_service.allowed(self.db_session):
+            self._hide_checklist()
+        elif self.tab_checklist is None:
+            page = ChecklistPage(self.db_session)
+            page.denied.connect(self._hide_checklist)
+            self.tab_checklist = page
+            self.tabs.addTab(page, "چک‌لیست اتاق سرور")
+        end_read_transaction(self.db_session)
+
+    def _hide_checklist(self):
+        page = self.tab_checklist
+        if page is not None:
+            self.tab_checklist = None
+            self.tabs.removeTab(self.tabs.indexOf(page))
+            page.deleteLater()
 
     def _change_password(self):
         dialog = QDialog(self)
@@ -160,14 +191,28 @@ class MainWindow(QMainWindow):
 
     def _on_tab_changed(self, index: int):
         w = self.tabs.widget(index)
+        if isinstance(w, ChecklistPage):
+            self._check_login()
+            if self.is_admin:
+                for form in w.forms:
+                    form.refresh_owners()
+            return
         if w is not None and hasattr(w, "load_data"):
             w.load_data()
 
     def logout(self):
         self.wants_logout = True
-        self.close()
+        if not self.close():
+            self.wants_logout = False
 
     def closeEvent(self, event):
+        if (not getattr(self, "_session_expired", False) and self.tab_checklist is not None and
+                any(f.dirty for f in self.tab_checklist.forms)):
+            if QMessageBox.question(self, "فرم ذخیره نشده",
+                                    "تغییرات چک‌لیست ذخیره نشده است. بدون ذخیره خارج شوید؟",
+                                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                event.ignore()
+                return
         self.session_timer.stop()
         self.cleanup_timer.stop()
         try:

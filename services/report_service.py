@@ -33,6 +33,7 @@ class AuditMatrixRow:
     checked_days: tuple[int, ...]
     total_days: int
     notes: str
+    approval: str = "در انتظار"
 
 
 @dataclass(frozen=True)
@@ -76,6 +77,7 @@ def build_periodic_audit_report(
     period_label: str,
     filter_summary: str = "همه موارد",
     generated_by_account: str = "admin",
+    approvals=None,
 ) -> PeriodicAuditReport:
     """ساخت گزارش رسمی ممیزی منحصراً از فیلدهای Snapshot مجاز."""
     ordered = sorted(
@@ -113,6 +115,7 @@ def build_periodic_audit_report(
                 service_code=s_code,
                 service_title=s_title,
                 operator_title=op_title,
+                approval=(approvals or {}).get(sh.id, "در انتظار"),
                 backup_type=b_type,
                 storage_type=st_type,
                 checked_days=days_tuple,

@@ -6,7 +6,8 @@ param(
     [string]$Version = "",
     [string]$DbUrl = "",
     [string]$Notes = "",
-    [switch]$Publish
+    [switch]$Publish,
+    [switch]$BothViews
 )
 
 $ErrorActionPreference = "Stop"
@@ -111,6 +112,10 @@ if (-not [string]::IsNullOrWhiteSpace($deployUrl)) {
 Write-Host "==> Building installer with Inno Setup..." -ForegroundColor Cyan
 & $ISCC "/DMyAppVersion=$Version" "$root\installer.iss"
 if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
+if ($BothViews) {
+    & $ISCC "/DMyAppVersion=$Version" "/DGridView=1" "$root\installer.iss"
+    if ($LASTEXITCODE -ne 0) { throw "Grid installer failed" }
+}
 
 $out = "$root\release\BKISO-Setup-$Version.exe"
 if (Test-Path $out) {

@@ -20,7 +20,11 @@ DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=admin
 OutputDir=release
+#ifdef GridView
+OutputBaseFilename=BKISO-Grid-Setup-{#MyAppVersion}
+#else
 OutputBaseFilename=BKISO-Setup-{#MyAppVersion}
+#endif
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
@@ -35,7 +39,15 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "ایجاد میانبر روی دسکتاپ"; GroupDescription: "میانبرها:"; Flags: checkedonce
 
+#ifndef GridView
+[InstallDelete]
+Type: files; Name: "{app}\checklist-grid.flag"
+#endif
+
 [Files]
+#ifdef GridView
+Source: "version.txt"; DestDir: "{app}"; DestName: "checklist-grid.flag"; Flags: ignoreversion
+#endif
 Source: "dist\BKISO\*"; DestDir: "{app}"; Excludes: "config.json"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; فایل config.json فقط در صورت نبودن قبلی کپی می‌شود تا تنظیمات ادمین هنگام آپدیت حفظ شود
 Source: "dist\BKISO\config.json"; DestDir: "{app}"; Flags: onlyifdoesntexist skipifsourcedoesntexist

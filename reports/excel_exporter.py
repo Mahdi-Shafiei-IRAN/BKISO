@@ -66,7 +66,7 @@ def export_report_to_excel(report: PeriodicAuditReport, filepath: str) -> str:
         "نوع بکاپ",
         "نوع بستر",
         "کارشناس",
-    ] + [str(d) for d in range(1, 32)] + ["جمع روزها", "توضیحات"]
+    ] + [str(d) for d in range(1, 32)] + ["جمع روزها", "توضیحات", "تأیید ناظر"]
 
     ws_mat = _init_sheet(wb, "ماتریس ماهانه (۱ تا ۳۱)", matrix_headers, first=True)
 
@@ -128,6 +128,9 @@ def export_report_to_excel(report: PeriodicAuditReport, filepath: str) -> str:
         if is_zebra:
             c_note.fill = ZEBRA_FILL
         c_note.border = BORDER
+        mark = ws_mat.cell(row=excel_row, column=42, value=row.approval)
+        mark.font = BODY_FONT
+        mark.border = BORDER
         ws_mat.row_dimensions[excel_row].height = 22
 
     widths_mat = {
@@ -140,9 +143,9 @@ def export_report_to_excel(report: PeriodicAuditReport, filepath: str) -> str:
         7: 15,
         8: 13,
         40: 11,
-        41: 28,
+        41: 28, 42: 18,
     }
-    for col_i in range(1, 42):
+    for col_i in range(1, 43):
         ws_mat.column_dimensions[get_column_letter(col_i)].width = widths_mat.get(col_i, 4.2)
 
     last_mat_row = max(2, len(report.matrix_rows) + 1)

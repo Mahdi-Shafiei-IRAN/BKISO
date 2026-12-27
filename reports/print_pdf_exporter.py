@@ -34,10 +34,11 @@ def _rtl_columns(total_width: float) -> list[tuple[str, str, float]]:
     fixed_specs = [
         ("idx", "ردیف", 0.030),
         ("ym", "سال و ماه", 0.078),
-        ("service", "سرویس بکاپ", 0.145),
+        ("service", "سرویس بکاپ", 0.118),
         ("btype", "نوع بکاپ", 0.068),
         ("stype", "بستر", 0.064),
         ("op", "کارشناس", 0.058),
+        ("review", "تأیید ناظر", 0.057),
     ]
     sum_ratio = 0.038
     used_ratio = sum(r for _, _, r in fixed_specs) + sum_ratio
@@ -311,6 +312,8 @@ def render_report_to_printer(report: PeriodicAuditReport, printer: QPrinter) -> 
                                 _draw_rtl_text(crect, row.backup_type, f_td, c_text, Qt.AlignCenter)
                             elif key == "stype":
                                 _draw_rtl_text(crect, row.storage_type, f_td, c_text, Qt.AlignCenter)
+                            elif key == "review":
+                                _draw_rtl_text(crect, row.approval, f_td, c_text, Qt.AlignCenter)
                             elif key == "op":
                                 _draw_rtl_text(crect, row.operator_title, f_td, c_text, Qt.AlignCenter)
                             elif key == "total":

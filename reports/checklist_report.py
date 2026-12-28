@@ -17,6 +17,11 @@ class Report:
     rows: tuple
     draft: bool = False
     signed: tuple = ()
+    restore: bool = False
+
+    @property
+    def result_index(self):
+        return 5 if self.restore else 4
 
     def status(self, row):
         if not any(v.strip() for v in row[4:]):
@@ -29,11 +34,13 @@ class Report:
         return [r + (self.status(r),) for r in self.rows]
 
     def summary(self):
-        filled = sum(bool(r[4].strip()) for r in self.rows)
+        filled = sum(bool(r[self.result_index].strip()) for r in self.rows)
         count = sum(r[0] in self.signed for r in self.rows)
         return f"تأیید ناظر: {count}     تعداد موارد: {len(self.rows)}     دارای نتیجه: {filled}     بدون نتیجه: {len(self.rows)-filled}"
 
     def metadata(self):
+        if self.restore:
+            return "آزمون بازیابی اطلاعات • دوره سه‌ماهه"
         return "     |     ".join(f"{key}: {value or '—'}" for key, value in zip(
             ("نام مرکز", "محل استقرار", "ارزیاب", "تاریخ"), self.info))
 
@@ -89,7 +96,7 @@ def render(report, printer):
         scale = rect.width()/width
         height = rect.height()/scale
         painter.scale(scale, scale)
-        weights = (66,140,238,195,103,158,92,155,119,117,117,112)
+        weights = (65,155,190,170,170,140,270,115,115,125) if report.restore else (66,140,238,195,103,158,92,155,119,117,117,112)
         widths = [v*width/sum(weights) for v in weights]
         ink, navy = QColor("#14304a"), QColor("#174569")
         def font(size, bold=False):
@@ -166,14 +173,14 @@ def export_excel(report, path):
     sheet.title = "گزارش اتاق سرور"
     sheet.sheet_view.rightToLeft = True
     sheet.freeze_panes = "B5"
-    widths = (8,25,48,38,19,32,16,30,21,17,17,18)
+    widths = (8,18,23,23,23,18,38,16,16,18) if report.restore else (8,25,48,38,19,32,16,30,21,17,17,18)
     for i,w in enumerate(widths,1):
         sheet.column_dimensions[get_column_letter(i)].width = w
     border = Side(style="thin", color="B7CAD7")
     for r, values in enumerate([(report.heading(),),(report.metadata(),),(report.summary(),),
                                 report.headers + ("تأیید ناظر",),*report.output_rows()],1):
         if r < 4:
-            sheet.merge_cells(start_row=r,end_row=r,start_column=1,end_column=12)
+            sheet.merge_cells(start_row=r,end_row=r,start_column=1,end_column=len(widths))
         lines = 1
         for c, value in enumerate(values,1):
             cell = sheet.cell(r,c)
@@ -190,7 +197,7 @@ def export_excel(report, path):
             limit = 145 if r<4 else widths[c-1]*.8
             lines = max(lines,sum(max(1,ceil(len(v)/limit)) for v in str(value).split("\n")))
         sheet.row_dimensions[r].height = min(409,max(32,19*lines+12))
-    sheet.auto_filter.ref = f"A4:L{sheet.max_row}"
+    sheet.auto_filter.ref = f"A4:{get_column_letter(len(widths))}{sheet.max_row}"
     sheet.print_title_rows = '1:4'
     sheet.page_setup.orientation = 'landscape'
     sheet.page_setup.paperSize = sheet.PAPERSIZE_A4

@@ -194,7 +194,7 @@ class MainWindow(QMainWindow):
         if isinstance(w, ChecklistPage):
             self._check_login()
             if self.is_admin:
-                for form in w.forms:
+                for form in [*w.forms, w.restore]:
                     form.refresh_owners()
             return
         if w is not None and hasattr(w, "load_data"):
@@ -207,7 +207,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         if (not getattr(self, "_session_expired", False) and self.tab_checklist is not None and
-                any(f.dirty for f in self.tab_checklist.forms)):
+                any(f.dirty for f in [*self.tab_checklist.forms, self.tab_checklist.restore])):
             if QMessageBox.question(self, "فرم ذخیره نشده",
                                     "تغییرات چک‌لیست ذخیره نشده است. بدون ذخیره خارج شوید؟",
                                     QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:

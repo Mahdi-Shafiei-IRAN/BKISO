@@ -15,7 +15,10 @@ from PySide6.QtWidgets import (
 from database.connection import end_read_transaction
 from services import checklist_service as service, master_data_service as master
 from services.access import AccessDenied, principal
-from services.checklist_template import SHEETS
+from services.checklist_template import SHEETS, MONTHLY_ITEMS
+from services import periods
+from ui.restore_grid import RestoreGrid
+from PySide6.QtWidgets import QDialog, QListWidget
 from reports.checklist_report import Report
 from ui.checklist_report_dialog import ChecklistReportDialog
 from ui.theme import set_variant
@@ -186,8 +189,8 @@ class DetailView(QSplitter):
         if row < 0:
             return
         self.loading = True
-        for label, text in zip(self.labels, self.form.template["items"][row][1:]):
-            label.setText(text)
+        for column, label in enumerate(self.labels, 1):
+            label.setText(self.form.table.item(row, column).text())
         for col, field in enumerate(self.fields, 4):
             value = self.form.table.item(row, col).text()
             if isinstance(field, StableComboBox):
@@ -205,7 +208,9 @@ class PeriodForm(QWidget):
     def __init__(self, db, index):
         super().__init__()
         self.db = db
-        self.template = t = SHEETS[index]
+        self.kind = index
+        self.template = t = SHEETS[index] if index < 2 else {
+            "title": periods.RESTORE, "note": "هر سه ماه یک بار • هر ردیف یک آزمون است. برای پاک کردن ردیف، مقادیر انتخابی و مغایرت را خالی کنید."}
         self.busy = True
         self.dirty = False
         self.loaded = None
@@ -213,6 +218,8 @@ class PeriodForm(QWidget):
         layout = QVBoxLayout(self)
         bar = QHBoxLayout()
         year, month = jalali.current_jalali_ym()
+        if index == 0:
+            year, month = periods.latest()
         self.owner = StableComboBox()
         self.year = StableComboBox()
         self.month = StableComboBox()
@@ -220,18 +227,21 @@ class PeriodForm(QWidget):
             self.year.addItem(jalali.to_persian_digits(y), y)
         self.year.setCurrentIndex(self.year.findData(year))
         if index == 0:
-            for m in range(1, 13):
-                self.month.addItem(jalali.month_name(m), m)
-            self.month.setCurrentIndex(month - 1)
+            self._weeks(year, month)
+        elif index == 2:
+            for code, title in periods.QUARTERS.items():
+                self.month.addItem(title, code)
+            self.month.setCurrentIndex((month-1)//3)
         else:
             self.month.addItem("سالانه", 0)
         self.selectors = (self.owner, self.year, self.month)
         for text, combo in zip(("مالک فرم", "سال", "دوره"), self.selectors):
             bar.addWidget(QLabel(text))
-            bar.addWidget(combo, 2 if combo is self.owner else 1)
+            combo.setMinimumWidth(132 if combo is self.month and not index else 72)
+            bar.addWidget(combo, 2 if combo is self.owner or combo is self.month else 1)
             combo.currentIndexChanged.connect(self._switch)
         self.owner.setEnabled(principal(db).is_admin)
-        self.month.setEnabled(index == 0)
+        self.month.setEnabled(index != 1)
         self.status = QLabel()
         bar.addWidget(self.status)
         refresh = QPushButton("بازخوانی")
@@ -245,8 +255,18 @@ class PeriodForm(QWidget):
         self.report_button.clicked.connect(self.open_report)
         bar.addWidget(self.report_button)
         layout.addLayout(bar)
-        layout.addWidget(band(t["title"], True))
-        layout.addWidget(band(t["note"]))
+        self.title_band = band(t["title"], True)
+        self.note_band = band(t["note"])
+        layout.addWidget(self.title_band)
+        layout.addWidget(self.note_band)
+        if index == 2:
+            self.info = []
+            self.table = RestoreGrid(self._changed)
+            layout.addWidget(self.table, 1)
+            self.refresh_owners()
+            self.busy = False
+            self._switch()
+            return
         info = QHBoxLayout()
         self.info = []
         for name in ("نام مرکز", "محل استقرار", "ارزیاب", "تاریخ"):
@@ -280,6 +300,16 @@ class PeriodForm(QWidget):
         self.busy = False
         self._switch()
 
+    def _weeks(self, year, code):
+        self.month.blockSignals(True)
+        self.month.clear()
+        for value in periods.thursdays(year):
+            self.month.addItem(jalali.fmt_ymd(year, *divmod(value, 100)), value)
+        if code and code <= 12:
+            self.month.addItem(periods.label(year, code), code)
+        self.month.setCurrentIndex(max(0, self.month.findData(code)))
+        self.month.blockSignals(False)
+
     def switch_view(self, index):
         if index == 0:
             self.detail.refresh(max(0, self.table.currentRow()))
@@ -289,6 +319,8 @@ class PeriodForm(QWidget):
         self.views.setCurrentIndex(index)
 
     def values(self):
+        if self.kind == 2:
+            return self.table.values()
         return [[self.table.item(r, c).text() for c in range(4, 11)]
                 for r in range(self.table.rowCount())]
 
@@ -298,10 +330,15 @@ class PeriodForm(QWidget):
         draft = self.dirty or not revision or revision != self.revision
         signed = () if draft else service.review_numbers(self.db, *self.loaded, revision)
         end_read_transaction(self.db)
-        period = jalali.month_label(year, month) if month else f"سال {jalali.to_persian_digits(year)}"
+        period = periods.label(year, month)
+        if self.kind == 2:
+            rows = tuple((n, *v) for n, v in enumerate(self.values(), 1) if any(v))
+            return Report(periods.RESTORE, period, self.owner.currentText(), (),
+                          ("ردیف", *periods.HEADERS), rows, draft, signed, restore=True)
         rows = tuple(tuple(base) + tuple(values) for base, values in
-                     zip(self.template["items"], self.values()))
-        return Report(self.template["title"], period, self.owner.currentText(),
+                     zip(MONTHLY_ITEMS if 1 <= month <= 12 else self.template["items"], self.values()))
+        title = "بایگانی پایش ماهانه" if 1 <= month <= 12 else self.template["title"]
+        return Report(title, period, self.owner.currentText(),
                       tuple(e.text() for e in self.info), self.template["headers"], rows,
                       draft, signed)
 
@@ -347,16 +384,26 @@ class PeriodForm(QWidget):
         self.owner.blockSignals(False)
         end_read_transaction(self.db)
 
-    def _switch(self, *_):
+    def _switch(self, *_, requested=None):
         if self.busy:
             return
-        target = tuple(c.currentData() for c in self.selectors)
+
         if self.dirty and QMessageBox.question(
                 self, "تغییر دوره", "تغییرات ذخیره نشده‌اند. از آن‌ها صرف‌نظر شود؟",
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             self._restore_selection()
             return
         try:
+            if requested:
+                self.busy = True
+                self.year.setCurrentIndex(self.year.findData(requested[0]))
+                if self.kind == 0:
+                    self._weeks(*requested)
+                self.month.setCurrentIndex(self.month.findData(requested[1]))
+                self.busy = False
+            elif self.kind == 0 and self.loaded and self.year.currentData() != self.loaded[1]:
+                self._weeks(self.year.currentData(), None)
+            target = tuple(c.currentData() for c in self.selectors)
             revision, data = service.load(self.db, *target)
             end_read_transaction(self.db)
         except AccessDenied:
@@ -372,25 +419,42 @@ class PeriodForm(QWidget):
             return
         self.busy = True
         self.loaded, self.revision = target, revision
+        if self.kind == 2:
+            self.table.populate(target[1], target[2], data)
+            self.busy = self.dirty = False
+            self._status()
+            return True
         rows = data["rows"] if data else [[""] * 7 for _ in self.template["items"]]
         for field, value in zip(self.info, data["info"] if data else [""] * 4):
             field.setText(value)
         for r, values in enumerate(rows):
             for c, value in enumerate(values, 4):
                 self.table.item(r, c).setText(value)
+        if self.kind == 0:
+            archived = target[2] <= 12
+            self.title_band.setText("بایگانی پایش ماهانه" if archived else self.template["title"])
+            self.note_band.setText("این گزارش مربوط به دورهٔ ماهانهٔ قبلی است." if archived else self.template["note"])
+            self.save_button.setEnabled(not archived or bool(revision))
+            for r, item in enumerate(MONTHLY_ITEMS if archived else self.template["items"]):
+                for c in range(1, 4):
+                    self.table.item(r, c).setText(item[c])
+            self.info[-1].setReadOnly(not archived)
+            if target[2] >= 100:
+                self.info[-1].setText(jalali.fmt_ymd(target[1], *divmod(target[2], 100)))
         self.table.resizeRowsToContents()
         self.table.setCurrentCell(0, 0)
         self.detail.refresh(0)
         self.busy = False
         self.dirty = False
         self._status()
+        return True
 
     def delete_report(self):
         if not self.loaded or not self.revision:
             QMessageBox.information(self, "حذف گزارش", "برای این دوره گزارشی ذخیره نشده است.")
             return
         _, year, month = self.loaded
-        period = jalali.month_label(year, month) if month else f"سال {year}"
+        period = periods.label(year, month)
         if QMessageBox.question(self, "حذف گزارش اتاق سرور",
                 f"کل گزارش {self.owner.currentText()} برای {period}، تغییرات ذخیره‌نشده و تأییدهای آن حذف شوند؟",
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
@@ -413,6 +477,8 @@ class PeriodForm(QWidget):
     def _restore_selection(self):
         if self.loaded:
             self.busy = True
+            if self.kind == 0:
+                self._weeks(*self.loaded[1:])
             for combo, value in zip(self.selectors, self.loaded):
                 combo.setCurrentIndex(combo.findData(value))
             self.busy = False
@@ -425,7 +491,7 @@ class PeriodForm(QWidget):
 
     def _status(self):
         total = self.table.rowCount()
-        count = sum(bool(self.table.item(r, 4).text().strip()) for r in range(total))
+        count = sum(bool(row[4 if self.kind == 2 else 0].strip()) for row in self.values())
         state = "ذخیره نشده" if self.dirty else ("ذخیره شده" if self.revision else "فرم جدید")
         self.status.setText(f"{count} از {total} نتیجه  |  {state}")
 
@@ -463,6 +529,9 @@ class ChecklistPage(QWidget):
             form.denied.connect(self.denied)
             self.forms.append(form)
             self.tabs.addTab(form, SHEETS[index]["name"])
+        self.restore = PeriodForm(db, 2)
+        self.restore.denied.connect(self.denied)
+        self.tabs.addTab(self.restore, periods.RESTORE)
         guide = SHEETS[2]
         content = QWidget()
         layout = QVBoxLayout(content)
@@ -482,12 +551,16 @@ class ChecklistPage(QWidget):
         self.mode.setMinimumWidth(155)
         bar = QHBoxLayout()
         bar.addWidget(self.mode)
-        bar.addWidget(QLabel("با ذخیرهٔ فرم، ردیف‌های تکمیل‌شده برای تأیید ناظر ارسال می‌شوند."))
+        self.history_button = QPushButton("سوابق و ویرایش")
+        self.history_button.clicked.connect(self.history)
+        bar.addWidget(self.history_button)
         bar.addStretch()
         self.delete_button = QPushButton("حذف گزارش این دوره")
         set_variant(self.delete_button, "danger")
         self.delete_button.clicked.connect(lambda: self.tabs.currentWidget().delete_report())
-        self.tabs.currentChanged.connect(lambda i: self.delete_button.setVisible(0 <= i < len(self.forms)))
+        self.tabs.currentChanged.connect(lambda i: self.delete_button.setVisible(0 <= i < 3))
+        self.tabs.currentChanged.connect(lambda i: self.history_button.setVisible(0 <= i < 3))
+        self.tabs.currentChanged.connect(lambda i: self.mode.setVisible(0 <= i < 2))
         bar.addWidget(self.delete_button)
         layout_page.addLayout(bar)
         layout_page.addWidget(self.tabs, 1)
@@ -495,3 +568,43 @@ class ChecklistPage(QWidget):
             self.mode.currentIndexChanged.connect(form.switch_view)
         if getattr(sys, "frozen", False) and Path(sys.executable).with_name("checklist-grid.flag").exists():
             self.mode.setCurrentIndex(1)
+
+    def history(self):
+        form = self.tabs.currentWidget()
+        try:
+            records = service.history(form.db, form.owner.currentData())
+            end_read_transaction(form.db)
+        except AccessDenied:
+            form.db.rollback()
+            self.denied.emit()
+            return
+        records = [(y, p) for y, p in records if
+                   (2 if p in periods.QUARTERS else 0 if p else 1) == form.kind]
+        if not records:
+            QMessageBox.information(self, "سوابق", "برای این مالک گزارشی ذخیره نشده است.")
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("سوابق • " + form.owner.currentText())
+        dialog.resize(510, 410)
+        layout = QVBoxLayout(dialog)
+        items = QListWidget()
+        items.addItems([periods.label(*record) for record in records])
+        items.setCurrentRow(records.index(form.loaded[1:]) if form.loaded[1:] in records else 0)
+        layout.addWidget(items)
+        bar = QHBoxLayout()
+        for code, text in enumerate(("انتخاب و ویرایش", "گزارش و چاپ", "حذف دوره"), 1):
+            button = QPushButton(text)
+            button.clicked.connect(lambda _, action=code: dialog.done(action))
+            if code == 3:
+                set_variant(button, "danger")
+            bar.addWidget(button)
+        layout.addLayout(bar)
+        items.itemDoubleClicked.connect(dialog.accept)
+        action = dialog.exec()
+        index = items.currentRow()
+        dialog.deleteLater()
+        if action and index >= 0 and form._switch(requested=records[index]):
+            if action == 2:
+                form.open_report()
+            elif action == 3:
+                form.delete_report()

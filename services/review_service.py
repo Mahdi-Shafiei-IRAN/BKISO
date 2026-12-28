@@ -1,5 +1,6 @@
 """Saved reports enter the queue automatically. Approval belongs to one source revision."""
 import json
+from services import periods
 from datetime import datetime
 from dataclasses import dataclass
 from itertools import groupby
@@ -8,7 +9,7 @@ from sqlalchemy.orm import selectinload
 from database.models import BackupSheet, ChecklistForm, ReviewState, OperatorItem
 from services.access import require_admin, check_session
 from services.audit_service import add_audit_event
-from services.checklist_template import SHEETS
+from services.checklist_template import SHEETS, MONTHLY_ITEMS
 
 
 @dataclass(frozen=True)
@@ -69,14 +70,25 @@ def queue(db):
         _, year, month = form.key.split("/")
         template = SHEETS[0 if int(month) else 1]
         data = json.loads(form.payload)
+        code = int(month)
+        period = periods.label(int(year), code)
+        if code in periods.QUARTERS:
+            for n, values in enumerate(data["rows"], 1):
+                if any(values):
+                    details = "\n".join(f"{h}: {v}" for h, v in zip(periods.HEADERS, values))
+                    result.append(Entry(key, ver, n, owner or "admin", period,
+                                        f"ریستور • {values[2]} • {values[0]} • {values[4]}",
+                                        details, marks.get(str(n), "")))
+            continue
+        name = "پایش ماهانه" if 1 <= code <= 12 else template["name"]
         info = " | ".join(data["info"])
-        for n, (base, values) in enumerate(zip(template["items"], data["rows"]), 1):
+        for n, (base, values) in enumerate(zip(MONTHLY_ITEMS if 1 <= code <= 12 else template["items"], data["rows"]), 1):
             if not any(v.strip() for v in values):
                 continue
             details = info + "\n" + "\n".join(f"{h}: {v or '—'}" for h, v in
                       zip(template["headers"], tuple(base) + tuple(values)))
-            result.append(Entry(key, ver, n, owner or "admin", year if month == "00" else year+"/"+month,
-                                f"{template['name']} • {n} • {base[2]}", details, marks.get(str(n), "")))
+            result.append(Entry(key, ver, n, owner or "admin", period,
+                                f"{name} • {n} • {base[2]}", details, marks.get(str(n), "")))
     return sorted(result, key=lambda e: e.period, reverse=True)
 
 

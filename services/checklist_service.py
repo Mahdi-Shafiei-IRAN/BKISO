@@ -1,5 +1,7 @@
 """Server room checklists. Grants and form ownership are checked on each operation."""
 import json
+from services import periods
+from utils import jalali
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.exc import StaleDataError
@@ -56,9 +58,15 @@ def _key(db, owner, year, month, *, lock=False):
         raise AccessDenied("فقط فرم‌های خودتان در دسترس هستند.")
     if owner is not None and (type(owner) is not int or not db.get(OperatorItem, owner, populate_existing=True)):
         raise ValidationError("کارشناس معتبر نیست.")
-    if type(year) is not int or type(month) is not int or not 1380 <= year <= 1460 or not 0 <= month <= 12:
+    if type(year) is not int or type(month) is not int or not 1380 <= year <= 1460 or not periods.valid(year, month):
         raise ValidationError("دوره معتبر نیست.")
     return f"{owner if owner is not None else 'admin'}/{year}/{month:02}"
+
+
+def history(db, owner):
+    _key(db, owner, 1400, 0)
+    return sorted([tuple(map(int, key.split("/")[1:])) for key, in
+                   db.query(ChecklistForm.key).filter_by(operator_id=owner)], reverse=True)
 
 
 def load(db, owner, year, month):
@@ -100,9 +108,19 @@ def save(db, owner, year, month, revision, data):
         key = _key(db, owner, year, month, lock=True)
         template = SHEETS[0 if month else 1]
         rows = data["rows"]
-        if len(rows) != len(template["items"]) or len(data["info"]) != 4:
+        restore = month in periods.QUARTERS
+        if restore:
+            dates = periods.dates(year, month)
+            if (len(rows) != 15 or data["info"] or not any(any(r) for r in rows)
+                    or not all(periods.valid_test(r, dates) for r in rows)):
+                raise ValidationError("تاریخ، بانک، ابزار و نتیجه را برای هر آزمون کامل کنید.")
+            template = {"name": periods.RESTORE}
+        elif month >= 100 and (len(data["info"]) != 4 or
+                data["info"][3] != jalali.fmt_ymd(year, *divmod(month, 100))):
+            raise ValidationError("تاریخ پایش با پنجشنبهٔ انتخاب‌شده مطابقت ندارد.")
+        elif len(rows) != len(template["items"]) or len(data["info"]) != 4:
             raise ValidationError("تعداد ردیف‌ها یا اطلاعات فرم صحیح نیست.")
-        for row in rows:
+        for row in (() if restore else rows):
             if not isinstance(row, list) or len(row) != 7 or not all(isinstance(v, str) for v in row):
                 raise ValidationError("هر ردیف باید هفت خانهٔ متنی داشته باشد.")
         form = db.get(ChecklistForm, key, populate_existing=True, with_for_update=True)

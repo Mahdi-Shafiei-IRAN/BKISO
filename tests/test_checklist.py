@@ -26,7 +26,7 @@ def test_permissions_and_forms(db, qapp, dialogs):
         win._check_login()
         page = win.tab_checklist
         win.tabs.setCurrentWidget(page)
-        assert [page.tabText(i) for i in range(page.count())] == [s["name"] for s in SHEETS]
+        assert [page.tabText(i) for i in range(page.count())] == [SHEETS[0]["name"], SHEETS[1]["name"], "آزمون ریستور HIS", SHEETS[2]["name"]]
         monthly, annual = page.forms
         assert monthly.table.rowCount() == 20 and annual.table.rowCount() == 28
         assert len(SHEETS[2]["items"]) == 10

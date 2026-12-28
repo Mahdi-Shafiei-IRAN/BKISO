@@ -25,7 +25,7 @@ class ChecklistReportDialog(QDialog):
         layout.addWidget(heading)
         self.table = RtlTableWidget()
         self.table.setColumnCount(6)
-        self.columns = (0, 1, 4, 6, 7)
+        self.columns = (0, 1, 3, 4, 5) if report.restore else (0, 1, 4, 6, 7)
         self.table.setHorizontalHeaderLabels([report.headers[i] for i in self.columns] + ["تأیید ناظر"])
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -39,7 +39,7 @@ class ChecklistReportDialog(QDialog):
         self.filter = StableComboBox()
         self.filter.addItem("همه نتایج", None)
         self.filter.addItem("بدون نتیجه", "")
-        for value in sorted({r[4].strip() for r in report.rows if r[4].strip()}):
+        for value in sorted({r[report.result_index].strip() for r in report.rows if r[report.result_index].strip()}):
             self.filter.addItem(value[:40], value)
         bar.addWidget(QLabel("نتیجه"))
         bar.addWidget(self.filter)
@@ -64,7 +64,7 @@ class ChecklistReportDialog(QDialog):
 
     def refresh(self):
         target = self.filter.currentData()
-        self.filtered = tuple(row for row in self.report.rows if target is None or row[4].strip() == target)
+        self.filtered = tuple(row for row in self.report.rows if target is None or row[self.report.result_index].strip() == target)
         def fill():
             self.table.setRowCount(len(self.filtered))
             for r, row in enumerate(self.filtered):
@@ -81,7 +81,7 @@ class ChecklistReportDialog(QDialog):
         return replace(self.report, rows=tuple(self.filtered[i] for i in selected) or self.filtered)
 
     def _summary(self):
-        self.summary.setText(self.snapshot().summary() + "     |     خروجی شامل هر ۱۱ ستون است.")
+        self.summary.setText(self.snapshot().summary() + "     |     خروجی شامل تمام ستون‌ها است.")
 
     def authorize(self):
         db = self.form.db
@@ -99,7 +99,7 @@ class ChecklistReportDialog(QDialog):
             self.authorize()
             if action in ("pdf", "xlsx"):
                 _, year, month = self.form.loaded
-                name = f"Checklist-{year}-{month:02}.{action}"
+                name = f"{'Restore' if report.restore else 'Checklist'}-{year}-{month:02}.{action}"
                 path, _ = QFileDialog.getSaveFileName(self, "ذخیره گزارش", name,
                                                       f"{action.upper()} (*.{action})")
                 if path:

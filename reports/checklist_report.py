@@ -91,77 +91,89 @@ def render(report, printer):
     if not painter.begin(printer):
         raise OSError("شروع چاپ ممکن نشد.")
     try:
-        rect = printer.pageRect(QPrinter.DevicePixel)
-        width = 1500
-        scale = rect.width()/width
-        height = rect.height()/scale
-        painter.scale(scale, scale)
-        weights = (65,155,190,170,170,140,270,115,115,125) if report.restore else (66,140,238,195,103,158,92,155,119,117,117,112)
-        widths = [v*width/sum(weights) for v in weights]
-        ink, navy = QColor("#14304a"), QColor("#174569")
-        def font(size, bold=False):
-            f = QFont("Tahoma")
-            f.setPixelSize(size)
-            f.setBold(bold)
-            return f
-
-        normal, bold = font(16), font(16, True)
-        def block(x, y, w, h, text, f, bg, fg=ink, align=Qt.AlignCenter):
-            box = QRectF(x, y, w, h)
-            painter.fillRect(box, bg)
-            painter.setPen(QPen(QColor("#b8cbd7"), 1))
-            painter.drawRect(box)
-            painter.setPen(fg)
-            painter.setFont(f)
-            painter.drawText(box.adjusted(6, 1, -6, -1), int(align | Qt.TextForceRightToLeft), text)
-
-        def strip(y, lines, f, bg, fg, line_height):
-            h = len(lines)*line_height + 12
-            block(0, y, width, h, "\n".join(lines), f, bg, fg)
-            return y+h
-
-        def page(number):
-            if number > 1 and not printer.newPage():
+        reports = (report,) if isinstance(report, Report) else report
+        for index, current in enumerate(reports):
+            if index and not printer.newPage():
                 raise OSError("ایجاد صفحه جدید ممکن نشد.")
-            y = strip(0, wrap(report.heading(), font(22, True), width-20),
-                      font(22, True), navy, Qt.white, 31)
-            y = strip(y, wrap(report.metadata(), normal, width-20), normal,
-                      QColor("#e6f2f8"), ink, 24)
-            y = strip(y, [report.summary()], normal, Qt.white, ink, 22)
-            x = width
-            for w, title in zip(widths, report.headers + ("تأیید ناظر",)):
-                x -= w
-                block(x, y, w, 62, "\n".join(wrap(title, bold, w-15)), bold, navy, Qt.white)
-            block(0, height-34, width, 32, f"صفحه {number}      |      {report.period}      |      BKISO",
-                  normal, QColor("#e6f2f8"))
-            if height-y < 175:
-                raise ValueError("اطلاعات سربرگ بیش از ظرفیت صفحه است.")
-            return y+62
-
-        n = 1
-        y = top = page(n)
-        for i, row in enumerate(report.output_rows()):
-            cells = [wrap(v, normal, w-16) for v,w in zip(row,widths)]
-            count = max(map(len,cells))
-            start = 0
-            while start < count:
-                capacity = int((height-48-y-14)//23)
-                if capacity < 1 or (start == 0 and count > capacity and count <= int((height-48-top-14)//23)):
-                    n += 1
-                    y = page(n)
-                    capacity = int((height-48-y-14)//23)
-                take = min(capacity, count-start)
-                h = 14+take*23
-                x = width
-                for c,(lines,w) in enumerate(zip(cells,widths)):
-                    x -= w
-                    text = "\n".join(lines[start:start+take]) if c else str(row[0])
-                    align = Qt.AlignCenter if c in (0,4,6,9,10) else Qt.AlignRight | Qt.AlignVCenter
-                    block(x,y,w,h,text,normal,QColor("#f0f6fa") if i%2 else Qt.white,ink,align)
-                start += take
-                y += h
+            painter.save()
+            try:
+                _render_period(current, printer, painter)
+            finally:
+                painter.restore()
     finally:
         painter.end()
+
+
+def _render_period(report, printer, painter):
+    rect = printer.pageRect(QPrinter.DevicePixel)
+    width = 1500
+    scale = rect.width()/width
+    height = rect.height()/scale
+    painter.scale(scale, scale)
+    weights = (65,155,190,170,170,140,270,115,115,125) if report.restore else (66,140,238,195,103,158,92,155,119,117,117,112)
+    widths = [v*width/sum(weights) for v in weights]
+    ink, navy = QColor("#14304a"), QColor("#174569")
+    def font(size, bold=False):
+        f = QFont("Tahoma")
+        f.setPixelSize(size)
+        f.setBold(bold)
+        return f
+
+    normal, bold = font(16), font(16, True)
+    def block(x, y, w, h, text, f, bg, fg=ink, align=Qt.AlignCenter):
+        box = QRectF(x, y, w, h)
+        painter.fillRect(box, bg)
+        painter.setPen(QPen(QColor("#b8cbd7"), 1))
+        painter.drawRect(box)
+        painter.setPen(fg)
+        painter.setFont(f)
+        painter.drawText(box.adjusted(6, 1, -6, -1), int(align | Qt.TextForceRightToLeft), text)
+
+    def strip(y, lines, f, bg, fg, line_height):
+        h = len(lines)*line_height + 12
+        block(0, y, width, h, "\n".join(lines), f, bg, fg)
+        return y+h
+
+    def page(number):
+        if number > 1 and not printer.newPage():
+            raise OSError("ایجاد صفحه جدید ممکن نشد.")
+        y = strip(0, wrap(report.heading(), font(22, True), width-20),
+                  font(22, True), navy, Qt.white, 31)
+        y = strip(y, wrap(report.metadata(), normal, width-20), normal,
+                  QColor("#e6f2f8"), ink, 24)
+        y = strip(y, [report.summary()], normal, Qt.white, ink, 22)
+        x = width
+        for w, title in zip(widths, report.headers + ("تأیید ناظر",)):
+            x -= w
+            block(x, y, w, 62, "\n".join(wrap(title, bold, w-15)), bold, navy, Qt.white)
+        block(0, height-34, width, 32, f"صفحه {number}      |      {report.period}      |      BKISO",
+              normal, QColor("#e6f2f8"))
+        if height-y < 175:
+            raise ValueError("اطلاعات سربرگ بیش از ظرفیت صفحه است.")
+        return y+62
+
+    n = 1
+    y = top = page(n)
+    for i, row in enumerate(report.output_rows()):
+        cells = [wrap(v, normal, w-16) for v,w in zip(row,widths)]
+        count = max(map(len,cells))
+        start = 0
+        while start < count:
+            capacity = int((height-48-y-14)//23)
+            if capacity < 1 or (start == 0 and count > capacity and count <= int((height-48-top-14)//23)):
+                n += 1
+                y = page(n)
+                capacity = int((height-48-y-14)//23)
+            take = min(capacity, count-start)
+            h = 14+take*23
+            x = width
+            for c,(lines,w) in enumerate(zip(cells,widths)):
+                x -= w
+                text = "\n".join(lines[start:start+take]) if c else str(row[0])
+                align = Qt.AlignCenter if c in (0,4,6,9,10) else Qt.AlignRight | Qt.AlignVCenter
+                block(x,y,w,h,text,normal,QColor("#f0f6fa") if i%2 else Qt.white,ink,align)
+            start += take
+            y += h
 
 
 def export_excel(report, path):

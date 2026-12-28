@@ -130,3 +130,55 @@ class ChecklistReportDialog(QDialog):
         except Exception:
             log.exception("Checklist output failed")
             QMessageBox.warning(self, "خطا", "تهیه گزارش ممکن نشد.")
+
+
+def weekly_reports(form, selected):
+    from services.checklist_template import SHEETS, weekly_items
+    from services.periods import label
+    reports = []
+    try:
+        for (year, code), data, signed in checklist_service.weekly_snapshots(
+                form.db, form.owner.currentData(), selected):
+            rows = tuple(tuple(base) + tuple(values) for base, values in
+                         zip(weekly_items(code, data), data["rows"]))
+            reports.append(printing.Report(SHEETS[0]["title"], label(year, code),
+                form.owner.currentText(), tuple(data["info"]), SHEETS[0]["headers"], rows, False, signed))
+        return reports
+    finally:
+        end_read_transaction(form.db)
+
+
+def weekly_output(parent, form, selected, action):
+    if not selected:
+        return
+    try:
+        if action == "pdf":
+            path, _ = QFileDialog.getSaveFileName(parent, "ذخیره گزارش هفتگی", "Weekly.pdf", "PDF (*.pdf)")
+            if path:
+                reports = weekly_reports(form, selected)
+                run_export_task(parent, lambda: printing.export_pdf(reports, path), "گزارش ذخیره شد.")
+            return
+        printer = printing.new_printer()
+        if action == "preview":
+            preview = QPrintPreviewDialog(printer, parent)
+            preview.setWindowTitle("پیش‌نمایش گزارش‌های هفتگی")
+            preview.resize(1040, 720)
+
+            def paint(device):
+                try:
+                    printing.render(weekly_reports(form, selected), device)
+                except Exception:
+                    log.exception("Weekly preview failed")
+                    preview.reject()
+                    QMessageBox.warning(parent, "چاپ", "پیش‌نمایش ممکن نشد. دسترسی و سوابق را بررسی کنید.")
+
+            preview.paintRequested.connect(paint)
+            preview.exec()
+        elif QPrintDialog(printer, parent).exec() == QDialog.Accepted:
+            printing.render(weekly_reports(form, selected), printer)
+    except AccessDenied:
+        parent.reject()
+        form.denied.emit()
+    except Exception:
+        log.exception("Weekly printing failed")
+        QMessageBox.warning(parent, "گزارش", "چاپ گزارش‌ها ممکن نشد. سوابق و چاپگر را بررسی کنید.")

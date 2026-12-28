@@ -9,7 +9,7 @@ from sqlalchemy.orm.exc import StaleDataError
 from database.models import ChecklistGrant, ChecklistForm, OperatorItem, ReviewState
 from services.access import AccessDenied, check_session, require_admin
 from services.audit_service import add_audit_event
-from services.checklist_template import SHEETS
+from services.checklist_template import SHEETS, ANNUAL_IDS, WEEKLY_DEFAULTS, weekly_items
 from services.master_data_service import ValidationError
 
 
@@ -63,10 +63,35 @@ def _key(db, owner, year, month, *, lock=False):
     return f"{owner if owner is not None else 'admin'}/{year}/{month:02}"
 
 
+def weekly_defaults(year, code, evaluator=""):
+    return {"info": [*WEEKLY_DEFAULTS, evaluator, jalali.fmt_ymd(year, *divmod(code, 100))],
+            "rows": [["منطبق"] + [""] * 6 for _ in SHEETS[0]["items"]], "cables": True}
+
+
 def history(db, owner):
     _key(db, owner, 1400, 0)
     return sorted([tuple(map(int, key.split("/")[1:])) for key, in
                    db.query(ChecklistForm.key).filter_by(operator_id=owner)], reverse=True)
+
+
+def weekly_snapshots(db, owner, selected):
+    _key(db, owner, 1400, 0)
+    prefix = "admin" if owner is None else str(owner)
+    keys = {f"{prefix}/{y}/{p}": (y, p) for y, p in selected if p >= 100}
+    if not keys or len(keys) != len(selected):
+        raise ValidationError("فقط پنجشنبه‌ها را انتخاب کنید.")
+    query = db.query(ChecklistForm, ReviewState).outerjoin(
+        ReviewState, ReviewState.key == "C:" + ChecklistForm.key
+    ).filter(ChecklistForm.operator_id == owner, ChecklistForm.key.in_(list(keys))).populate_existing()
+    result = []
+    for form, state in query:
+        signed = ()
+        if state and state.version == str(form.revision):
+            signed = tuple(map(int, json.loads(state.approvals)))
+        result.append((keys[form.key], json.loads(form.payload), signed))
+    if len(result) != len(keys):
+        raise ValidationError("یکی از گزارش‌ها حذف شده است. فهرست را دوباره باز کنید.")
+    return sorted(result, key=lambda entry: entry[0])
 
 
 def load(db, owner, year, month):
@@ -74,14 +99,20 @@ def load(db, owner, year, month):
     form = db.get(ChecklistForm, key, populate_existing=True)
     if form is None:
         return 0, None
-    return form.revision, json.loads(form.payload)
+    data = json.loads(form.payload)
+    if not month:
+        data["rows"] = [data["rows"][n-1] for n in ANNUAL_IDS]
+    return form.revision, data
 
 
 def review_numbers(db, owner, year, month, revision):
     key = _key(db, owner, year, month)
     state = db.get(ReviewState, "C:" + key, populate_existing=True)
     if state and state.version == str(revision):
-        return tuple(map(int, json.loads(state.approvals)))
+        marks = json.loads(state.approvals)
+        if not month:
+            return tuple(i for i, n in enumerate(ANNUAL_IDS, 1) if str(n) in marks)
+        return tuple(map(int, marks))
     return ()
 
 
@@ -127,13 +158,21 @@ def save(db, owner, year, month, revision, data):
         if (form.revision if form else 0) != revision:
             raise ValidationError(conflict)
         state = db.get(ReviewState, "C:" + key, populate_existing=True)
+        before = json.loads(form.payload) if form else None
+        data = dict(data)
+        if month >= 100:
+            data["cables"] = weekly_items(month, before) is SHEETS[0]["items"]
+        elif not month:
+            stored = before["rows"][:] if before else [[""] * 7 for _ in range(28)]
+            for n, row in zip(ANNUAL_IDS, rows):
+                stored[n-1] = row
+            data["rows"] = rows = stored
         payload = json.dumps(data, ensure_ascii=False)
         if form is None:
             new_revision = int(state.version) + 1 if state else 1
             db.execute(ChecklistForm.__table__.insert().values(
                 key=key, operator_id=owner, revision=new_revision, payload=payload))
         else:
-            before = json.loads(form.payload)
             form.payload = payload
             db.flush()
             new_revision = form.revision

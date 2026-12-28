@@ -28,7 +28,7 @@ def test_permissions_and_forms(db, qapp, dialogs):
         win.tabs.setCurrentWidget(page)
         assert [page.tabText(i) for i in range(page.count())] == [SHEETS[0]["name"], SHEETS[1]["name"], "آزمون ریستور HIS", SHEETS[2]["name"]]
         monthly, annual = page.forms
-        assert monthly.table.rowCount() == 20 and annual.table.rowCount() == 28
+        assert monthly.table.rowCount() == 20 and annual.table.rowCount() == 25
         assert len(SHEETS[2]["items"]) == 10
         assert monthly.owner.currentData() == first and not monthly.owner.isEnabled()
         for other in (second, None):
@@ -91,12 +91,12 @@ def test_period_switch_and_changed_permission(db, qapp, dialogs):
     form.save()
     assert not form.dirty
     form.month.setCurrentIndex((start+1) % 12)
-    assert form.info[1].text() == "" and form.table.item(0, 4).text() == ""
+    assert form.info[1].text() == "ساختمان اداری" and form.table.item(0, 4).text() == "منطبق"
     form.month.setCurrentIndex(start)
     assert form.info[1].text() == "اتاق دوم"
     assert [form.table.item(0, c).text() for c in range(7,11)] == ["پیگیری", "کارشناس", "۱۴۰۵/۰۵/۰۱", "۱۴۰۵/۰۵/۰۲"]
     form.owner.setCurrentIndex(1)
-    assert form.table.item(0, 4).text() == ""
+    assert form.table.item(0, 4).text() == "منطبق"
     win.close()
 
 
@@ -122,7 +122,7 @@ def test_excel_grid_free_text_and_paste(db, qapp, dialogs, monkeypatch):
             for c in range(11):
                 assert bool(grid.item(r, c).flags() & Qt.ItemIsEditable) == (c >= 4)
                 if c >= 4:
-                    assert grid.item(r, c).text() == ""
+                    assert grid.item(r, c).text() == ("منطبق" if c == 4 else "")
         grid.setCurrentCell(0, 4)
         QTest.keyClick(grid, Qt.Key_V, Qt.ControlModifier)
         assert grid.item(0, 4).text() == "آزمایش شد"

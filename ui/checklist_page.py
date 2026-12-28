@@ -15,12 +15,12 @@ from PySide6.QtWidgets import (
 from database.connection import end_read_transaction
 from services import checklist_service as service, master_data_service as master
 from services.access import AccessDenied, principal
-from services.checklist_template import SHEETS, MONTHLY_ITEMS
+from services.checklist_template import SHEETS, WEEKLY_DEFAULTS, weekly_items
 from services import periods
 from ui.restore_grid import RestoreGrid
-from PySide6.QtWidgets import QDialog, QListWidget
+from PySide6.QtWidgets import QDialog, QListWidget, QCompleter
 from reports.checklist_report import Report
-from ui.checklist_report_dialog import ChecklistReportDialog
+from ui.checklist_report_dialog import ChecklistReportDialog, weekly_output
 from ui.theme import set_variant
 from ui.widgets import StableComboBox, configure_responsive_table
 from utils import jalali
@@ -273,6 +273,10 @@ class PeriodForm(QWidget):
             edit = QLineEdit()
             if name == "تاریخ":
                 edit.setPlaceholderText("سال/ماه/روز")
+            if index == 0 and len(self.info) < 2:
+                completer = QCompleter([WEEKLY_DEFAULTS[len(self.info)]], edit)
+                completer.setCompletionMode(QCompleter.InlineCompletion)
+                edit.setCompleter(completer)
             edit.textChanged.connect(self._changed)
             info.addWidget(QLabel(name))
             info.addWidget(edit, 1)
@@ -336,7 +340,7 @@ class PeriodForm(QWidget):
             return Report(periods.RESTORE, period, self.owner.currentText(), (),
                           ("ردیف", *periods.HEADERS), rows, draft, signed, restore=True)
         rows = tuple(tuple(base) + tuple(values) for base, values in
-                     zip(MONTHLY_ITEMS if 1 <= month <= 12 else self.template["items"], self.values()))
+                     zip(self.active_items, self.values()))
         title = "بایگانی پایش ماهانه" if 1 <= month <= 12 else self.template["title"]
         return Report(title, period, self.owner.currentText(),
                       tuple(e.text() for e in self.info), self.template["headers"], rows,
@@ -424,7 +428,13 @@ class PeriodForm(QWidget):
             self.busy = self.dirty = False
             self._status()
             return True
-        rows = data["rows"] if data else [[""] * 7 for _ in self.template["items"]]
+        self.active_items = self.template["items"]
+        if self.kind == 0:
+            self.active_items = weekly_items(target[2], data)
+            if not data and target[2] >= 100:
+                data = service.weekly_defaults(*target[1:])
+        rows = data["rows"] if data else [
+            ["منطبق" if self.kind == 1 else ""] + [""] * 6 for _ in self.active_items]
         for field, value in zip(self.info, data["info"] if data else [""] * 4):
             field.setText(value)
         for r, values in enumerate(rows):
@@ -435,7 +445,8 @@ class PeriodForm(QWidget):
             self.title_band.setText("بایگانی پایش ماهانه" if archived else self.template["title"])
             self.note_band.setText("این گزارش مربوط به دورهٔ ماهانهٔ قبلی است." if archived else self.template["note"])
             self.save_button.setEnabled(not archived or bool(revision))
-            for r, item in enumerate(MONTHLY_ITEMS if archived else self.template["items"]):
+            for r, item in enumerate(self.active_items):
+                self.detail.listing.item(r, 1).setText(item[1])
                 for c in range(1, 4):
                     self.table.item(r, c).setText(item[c])
             self.info[-1].setReadOnly(not archived)
@@ -551,7 +562,9 @@ class ChecklistPage(QWidget):
         self.mode.setMinimumWidth(155)
         bar = QHBoxLayout()
         bar.addWidget(self.mode)
-        self.history_button = QPushButton("سوابق و ویرایش")
+        self.history_button = QPushButton("سوابق و چاپ گروهی")
+        self.tabs.currentChanged.connect(lambda i: self.history_button.setText(
+            "سوابق و چاپ گروهی" if i == 0 else "سوابق و ویرایش"))
         self.history_button.clicked.connect(self.history)
         bar.addWidget(self.history_button)
         bar.addStretch()
@@ -591,17 +604,70 @@ class ChecklistPage(QWidget):
         items.addItems([periods.label(*record) for record in records])
         items.setCurrentRow(records.index(form.loaded[1:]) if form.loaded[1:] in records else 0)
         layout.addWidget(items)
+        single_buttons = []
+        if form.kind == 0:
+            dialog.resize(720, 550)
+            items.setSelectionMode(QAbstractItemView.MultiSelection)
+            items.clearSelection()
+            indices = [i for i, (_, code) in enumerate(records) if code >= 100]
+            tools = QHBoxLayout()
+            select_all = QPushButton("انتخاب همه پنجشنبه‌ها")
+            tools.addWidget(select_all)
+            outputs = []
+            for title, action in (("پیش‌نمایش", "preview"), ("چاپ انتخاب‌ها", "print"), ("PDF گروهی", "pdf")):
+                button = QPushButton(title)
+                button.clicked.connect(lambda _, a=action: weekly_output(
+                    dialog, form, [records[i] for i in indices if items.item(i).isSelected()], a))
+                outputs.append(button)
+                tools.addWidget(button)
+            layout.addLayout(tools)
+            count = QLabel()
+            layout.addWidget(count)
+
+            def sync_selection():
+                selected = len(items.selectedItems())
+                weeks = sum(items.item(i).isSelected() for i in indices)
+                items.blockSignals(True)
+                for i in range(items.count()):
+                    item = items.item(i)
+                    item.setFlags(item.flags() & ~Qt.ItemIsUserCheckable)
+                    item.setCheckState(Qt.Checked if item.isSelected() else Qt.Unchecked)
+                items.blockSignals(False)
+                count.setText(f"{weeks} پنجشنبه انتخاب شده • چاپ گروهی فقط از گزارش‌های هفتگی ذخیره‌شده است.")
+                select_all.setText("لغو انتخاب همه" if weeks == len(indices) and weeks else "انتخاب همه پنجشنبه‌ها")
+                for button in outputs:
+                    button.setEnabled(weeks > 0 and weeks == selected)
+                for button in single_buttons:
+                    button.setEnabled(selected == 1)
+
+            def toggle_all():
+                clear = all(items.item(i).isSelected() for i in indices)
+                items.blockSignals(True)
+                items.clearSelection()
+                if not clear:
+                    for i in indices:
+                        items.item(i).setSelected(True)
+                items.blockSignals(False)
+                sync_selection()
+
+            select_all.clicked.connect(toggle_all)
+            items.itemSelectionChanged.connect(sync_selection)
         bar = QHBoxLayout()
         for code, text in enumerate(("انتخاب و ویرایش", "گزارش و چاپ", "حذف دوره"), 1):
             button = QPushButton(text)
+            single_buttons.append(button)
             button.clicked.connect(lambda _, action=code: dialog.done(action))
             if code == 3:
                 set_variant(button, "danger")
             bar.addWidget(button)
         layout.addLayout(bar)
-        items.itemDoubleClicked.connect(dialog.accept)
+        if form.kind == 0:
+            sync_selection()
+        else:
+            items.itemDoubleClicked.connect(dialog.accept)
         action = dialog.exec()
-        index = items.currentRow()
+        selected = items.selectedItems()
+        index = items.row(selected[0]) if len(selected) == 1 else items.currentRow()
         dialog.deleteLater()
         if action and index >= 0 and form._switch(requested=records[index]):
             if action == 2:

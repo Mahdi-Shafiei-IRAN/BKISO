@@ -94,5 +94,5 @@ def test_delete_button(db, qapp, dialogs):
         form.save()
         assert form.revision
         page.delete_button.click()
-        assert not form.revision and not form.table.item(0, 4).text()
+        assert not form.revision and form.table.item(0, 4).text() == "منطبق"
     win.close()

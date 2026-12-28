@@ -9,7 +9,7 @@ from sqlalchemy.orm import selectinload
 from database.models import BackupSheet, ChecklistForm, ReviewState, OperatorItem
 from services.access import require_admin, check_session
 from services.audit_service import add_audit_event
-from services.checklist_template import SHEETS, MONTHLY_ITEMS
+from services.checklist_template import SHEETS, ANNUAL_IDS, weekly_items
 
 
 @dataclass(frozen=True)
@@ -82,13 +82,16 @@ def queue(db):
             continue
         name = "پایش ماهانه" if 1 <= code <= 12 else template["name"]
         info = " | ".join(data["info"])
-        for n, (base, values) in enumerate(zip(MONTHLY_ITEMS if 1 <= code <= 12 else template["items"], data["rows"]), 1):
+        items = weekly_items(code, data) if code else template["items"]
+        for i, base in enumerate(items, 1):
+            n = i if code else ANNUAL_IDS[i-1]
+            values = data["rows"][n-1]
             if not any(v.strip() for v in values):
                 continue
             details = info + "\n" + "\n".join(f"{h}: {v or '—'}" for h, v in
                       zip(template["headers"], tuple(base) + tuple(values)))
             result.append(Entry(key, ver, n, owner or "admin", period,
-                                f"{name} • {n} • {base[2]}", details, marks.get(str(n), "")))
+                                f"{name} • {i} • {base[2]}", details, marks.get(str(n), "")))
     return sorted(result, key=lambda e: e.period, reverse=True)
 
 
@@ -106,6 +109,8 @@ def approve(db, entries):
             ver = version(src) if backup else str(src.revision)
             valid = {1} if backup else {n for n, values in enumerate(json.loads(src.payload)["rows"], 1)
                                         if any(v.strip() for v in values)}
+            if not backup and src.key.endswith("/00"):
+                valid.intersection_update(ANNUAL_IDS)
             if any(r.version != ver or r.number not in valid for r in rows):
                 raise ValueError("گزارش تغییر کرده است. پس از بازخوانی دوباره بررسی کنید.")
             state = db.get(ReviewState, key, populate_existing=True)

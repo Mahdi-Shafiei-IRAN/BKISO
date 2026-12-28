@@ -285,3 +285,23 @@ SHEETS[0]["items"] = [
     tuple(v.replace("رخدادهای ماه،", "رخدادهای هفته،") if isinstance(v, str) else v for v in row)
     for row in MONTHLY_ITEMS
 ]
+
+WEEKLY_DEFAULTS = ("اتاق سرور اصلی", "ساختمان اداری")
+OLD_WEEKLY = SHEETS[0]["items"][:]
+SHEETS[0]["items"][13] = (
+    14, "کابل‌های ارتباطی با سایر ساختمان‌ها",
+    "کابل‌ها و اتصالات بین ساختمان‌ها سالم هستند و اختلال ارتباطی مشاهده نمی‌شود.",
+    "بازدید مسیرها و اتصالات قابل دسترس و بررسی وضعیت لینک‌های بین ساختمان‌ها و رخدادهای قطعی."
+)
+
+# Keep stable database positions for historic responses and signatures.
+ANNUAL_IDS = tuple(n for n in range(1, 29) if n not in (16, 24, 28))
+SHEETS[1]["items"] = [(i, *SHEETS[1]["items"][n-1][1:]) for i, n in enumerate(ANNUAL_IDS, 1)]
+
+
+def weekly_items(code, data):
+    if code <= 12:
+        return MONTHLY_ITEMS
+    if data and not data.get("cables") and any(data["rows"][13]):
+        return OLD_WEEKLY
+    return SHEETS[0]["items"]
